@@ -1,10 +1,12 @@
-from flask import Blueprint, render_template, request, redirect, url_for, flash, jsonify, session, abort
+from flask import Blueprint, render_template, request, redirect, url_for, flash, jsonify, session, abort, Response
 from flask_login import login_user, login_required, logout_user, current_user
 from functools import wraps
+import hmac
 import requests
 import json
 import os
 import secrets
+import time
 import paho.mqtt.publish as publish
 import ssl
 import random
@@ -86,11 +88,20 @@ def inject_admin_flag():
 @main.route('/')
 def home():
     if current_user.is_authenticated:
-        devices = db.session.query(UserDeviceLink).filter_by(user_id=current_user.id).all()
-        user_devices = {}
-        for device in devices:
-            mode = shared_state.board_mode.get(device.device.board_id)
-            user_devices[device.device.id] = mode
+        links = db.session.query(UserDeviceLink).filter_by(user_id=current_user.id).all()
+        user_devices = []
+        for link in links:
+            device = link.device
+            frame_info = shared_state.get_frame(device.board_id)
+            settings = device.settings or {}
+            enabled_pages = settings.get("pages") or get_default_page_ids(device.size)
+            user_devices.append({
+                "device": device,
+                "mode": shared_state.board_mode.get(device.board_id),
+                "has_frame": frame_info is not None,
+                "frame_ts": frame_info["ts"] if frame_info else None,
+                "pages": enabled_pages,
+            })
 
         return render_template('dashboard.html', devices=user_devices)
     else:
@@ -565,6 +576,109 @@ def admin_delete_board(device_id):
     db.session.commit()
     flash(f'Board "{device.board_id}" deleted.', 'success')
     return redirect(url_for('main.admin'))
+
+
+@main.route('/api/board/<board_id>/frame', methods=['POST'])
+def api_upload_board_frame(board_id):
+    device = Device.query.filter_by(board_id=board_id).first()
+    if not device:
+        return jsonify({"error": "Device not found"}), 404
+
+    api_key = request.headers.get("X-API-Key", "")
+    if not api_key or not hmac.compare_digest(api_key, device.api_key):
+        return jsonify({"error": "Unauthorized"}), 401
+
+    png_bytes = request.get_data(cache=False)
+    if not png_bytes or len(png_bytes) > 256 * 1024:
+        return jsonify({"error": "Invalid frame payload"}), 400
+
+    # Minimal PNG magic-byte check
+    if not png_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        return jsonify({"error": "Frame must be a PNG image"}), 400
+
+    shared_state.set_frame(board_id, png_bytes, time.time())
+    return jsonify({"ok": True}), 200
+
+
+@main.route('/api/board/<board_id>/frame', methods=['GET'])
+@login_required
+def api_get_board_frame(board_id):
+    device = Device.query.filter_by(board_id=board_id).first()
+    if not device:
+        abort(404)
+    link = UserDeviceLink.query.filter_by(user_id=current_user.id, device_id=device.id).first()
+    if not link and not is_admin_user(current_user):
+        abort(403)
+
+    frame_info = shared_state.get_frame(board_id)
+    if not frame_info:
+        return ("", 204)
+
+    resp = Response(frame_info["png"], mimetype="image/png")
+    resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    return resp
+
+
+@main.route('/api/board/<board_id>/status', methods=['GET'])
+@login_required
+def api_get_board_status(board_id):
+    device = Device.query.filter_by(board_id=board_id).first()
+    if not device:
+        return jsonify({"error": "Device not found"}), 404
+    link = UserDeviceLink.query.filter_by(user_id=current_user.id, device_id=device.id).first()
+    if not link and not is_admin_user(current_user):
+        return jsonify({"error": "Forbidden"}), 403
+
+    frame_info = shared_state.get_frame(board_id)
+    return jsonify({
+        "board_id": board_id,
+        "mode": shared_state.board_mode.get(board_id),
+        "has_frame": frame_info is not None,
+        "frame_ts": frame_info["ts"] if frame_info else None,
+        "online": bool(frame_info and (time.time() - frame_info["ts"]) < 60),
+    })
+
+
+@main.route('/api/board/<board_id>/command', methods=['POST'])
+@login_required
+def api_board_command(board_id):
+    device = Device.query.filter_by(board_id=board_id).first()
+    if not device:
+        return jsonify({"error": "Device not found"}), 404
+    link = UserDeviceLink.query.filter_by(user_id=current_user.id, device_id=device.id).first()
+    if not link and not is_admin_user(current_user):
+        return jsonify({"error": "Forbidden"}), 403
+
+    data = request.get_json(silent=True) or {}
+    action = data.get("action")
+    if action not in ("next", "prev", "set_mode"):
+        return jsonify({"error": "Invalid action"}), 400
+
+    payload = {"action": action}
+    if action == "set_mode":
+        mode = str(data.get("mode", "")).strip()
+        if not mode:
+            return jsonify({"error": "Missing mode"}), 400
+        payload["mode"] = mode
+
+    try:
+        publish.single(
+            f"boards/{board_id}/command",
+            json.dumps(payload),
+            hostname=MQTT_BROKER,
+            port=MQTT_PORT,
+            auth={
+                'username': MQTT_USERNAME,
+                'password': MQTT_PWD
+            },
+            tls={
+                'tls_version': ssl.PROTOCOL_TLSv1_2
+            }
+        )
+        return jsonify({"ok": True, "sent": payload}), 200
+    except Exception as exc:
+        print(f"Failed to send board command: {exc}")
+        return jsonify({"error": "Failed to publish command over MQTT"}), 502
 
 
 @main.route("/api/register-device", methods=["POST"])

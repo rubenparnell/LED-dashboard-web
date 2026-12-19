@@ -2,9 +2,21 @@ import paho.mqtt.client as mqtt
 import ssl
 import json
 import os
+import threading
 
 class SharedState:
-    board_mode = {}
+    def __init__(self):
+        self._lock = threading.Lock()
+        self.board_mode = {}
+        self.board_frames = {}  # board_id -> {"png": bytes, "ts": float}
+
+    def set_frame(self, board_id: str, png_bytes: bytes, timestamp: float):
+        with self._lock:
+            self.board_frames[board_id] = {"png": png_bytes, "ts": timestamp}
+
+    def get_frame(self, board_id: str):
+        with self._lock:
+            return self.board_frames.get(board_id)
 
 shared_state = SharedState()
 
