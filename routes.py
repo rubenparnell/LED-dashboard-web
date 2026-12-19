@@ -331,9 +331,26 @@ def update_settings():
             platform1 = request.form['platform1']
             station2 = request.form['station2']
             platform2 = request.form['platform2']
-            lat = request.form.get('lat', 0)
-            lon = request.form.get('lon', 0)
-            forecast_hours = request.form.get('forecast_hours', "9,12,15,18").split(",")
+            try:
+                lat = round(float(request.form.get('lat', 0)), 6)
+            except (TypeError, ValueError):
+                lat = 0.0
+            try:
+                lon = round(float(request.form.get('lon', 0)), 6)
+            except (TypeError, ValueError):
+                lon = 0.0
+
+            raw_hours = request.form.getlist('forecast_hours')
+            if len(raw_hours) == 1 and ',' in raw_hours[0]:
+                raw_hours = raw_hours[0].split(',')
+            parsed_hours = []
+            for h in raw_hours:
+                s = str(h).strip()
+                if s.isdigit():
+                    hour_val = int(s)
+                    if 0 <= hour_val <= 23 and hour_val not in parsed_hours:
+                        parsed_hours.append(hour_val)
+            forecast_hours = sorted(parsed_hours) if parsed_hours else [9, 12, 15, 18]
 
             settings = {
                 "station1": station1,
@@ -400,8 +417,31 @@ def update_settings():
             station1_name = convertStationCode(settings["station1"])
             station2_name = convertStationCode(settings["station2"])
 
-            # Convert forecast hours list to comma-separated string for form input
-            forecast_hours_str = ",".join(str(h) for h in settings.get("forecast_hours", []))
+            # Normalize forecast hours to 4 integer slots for the dropdown selectors
+            raw_hours = settings.get("forecast_hours", [9, 12, 15, 18])
+            if isinstance(raw_hours, str):
+                raw_hours = raw_hours.split(",")
+            forecast_hours_list = []
+            for h in raw_hours:
+                s = str(h).strip()
+                if s.isdigit():
+                    val = int(s)
+                    if 0 <= val <= 23:
+                        forecast_hours_list.append(val)
+            default_slots = [9, 12, 15, 18]
+            while len(forecast_hours_list) < 4:
+                fallback = default_slots[len(forecast_hours_list)]
+                forecast_hours_list.append(fallback)
+            forecast_hours_list = forecast_hours_list[:4]
+
+            try:
+                lat_val = float(settings.get("lat", 0.0))
+            except (TypeError, ValueError):
+                lat_val = 0.0
+            try:
+                lon_val = float(settings.get("lon", 0.0))
+            except (TypeError, ValueError):
+                lon_val = 0.0
 
             boardSettings[board_id] = {
                 "station1": station1_name,
@@ -410,9 +450,9 @@ def update_settings():
                 "station2": station2_name,
                 "station2_code": settings["station2"],
                 "platform2": settings["platform2"],
-                "lat": settings["lat"],
-                "lon": settings["lon"],
-                "forecast_hours": forecast_hours_str,
+                "lat": lat_val,
+                "lon": lon_val,
+                "forecast_hours": forecast_hours_list,
                 "pages": ordered_pages,
                 "board_name": device.device.name
             }

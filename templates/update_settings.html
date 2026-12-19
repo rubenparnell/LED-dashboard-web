@@ -2,6 +2,22 @@
 
 {% block title %}Settings{% endblock %}
 
+{% block head %}
+<link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    crossorigin=""
+/>
+<style>
+    .location-map {
+        height: 280px;
+        width: 100%;
+        border-radius: 6px;
+        border: 1px solid #ced4da;
+    }
+</style>
+{% endblock %}
+
 {% block content %}
     <h1 class="mb-4">Board Settings</h1>
 
@@ -45,22 +61,57 @@
                     <input type="text" class="form-control" name="platform2" id="platform2_{{ id }}" value="{{ settings.platform2 }}" required>
                 </div>
 
-                <!-- Latitude -->
-                <div class="col-md-6">
-                    <label for="lat_{{ id }}" class="form-label">Latitude</label>
-                    <input type="number" step="any" class="form-control" name="lat" id="lat_{{ id }}" value="{{ settings.lat }}" required>
-                </div>
-
-                <!-- Longitude -->
-                <div class="col-md-6">
-                    <label for="lon_{{ id }}" class="form-label">Longitude</label>
-                    <input type="number" step="any" class="form-control" name="lon" id="lon_{{ id }}" value="{{ settings.lon }}" required>
+                <!-- Weather Location Map -->
+                <div class="col-12">
+                    <div class="d-flex justify-content-between align-items-center mb-1 flex-wrap gap-2">
+                        <label class="form-label mb-0">Weather Location</label>
+                        <button type="button" class="btn btn-sm btn-outline-primary use-my-location" data-board-id="{{ id }}">
+                            Use My Location
+                        </button>
+                    </div>
+                    <div class="form-text mb-2">Click the map or drag the pin to set your location.</div>
+                    <div
+                        class="location-map"
+                        id="map_{{ id }}"
+                        data-board-id="{{ id }}"
+                        data-lat="{{ settings.lat }}"
+                        data-lon="{{ settings.lon }}"
+                    ></div>
+                    <div class="d-flex justify-content-between align-items-center mt-1 flex-wrap gap-2">
+                        <small class="text-muted" id="coords_display_{{ id }}">
+                            Selected: {{ "%.5f"|format(settings.lat) }}, {{ "%.5f"|format(settings.lon) }}
+                        </small>
+                        <small class="text-muted" id="geo_status_{{ id }}"></small>
+                    </div>
+                    <input type="hidden" name="lat" id="lat_{{ id }}" value="{{ settings.lat }}">
+                    <input type="hidden" name="lon" id="lon_{{ id }}" value="{{ settings.lon }}">
                 </div>
 
                 <!-- Forecast Hours -->
                 <div class="col-12">
-                    <label for="forecast_hours_{{ id }}" class="form-label">Forecast Hours (comma separated)</label>
-                    <input type="text" class="form-control" name="forecast_hours" id="forecast_hours_{{ id }}" value="{{ settings.forecast_hours }}" placeholder="e.g. 9,12,15,18" required>
+                    <label class="form-label mb-1">Weather Forecast Hours</label>
+                    <div class="form-text mb-2">Choose the 4 times shown across the weather screen (sorted earliest to latest on save).</div>
+                    <div class="row g-2 forecast-hours-group">
+                        {% for slot in range(4) %}
+                        <div class="col-6 col-md-3">
+                            <label for="forecast_hour_{{ id }}_{{ slot }}" class="form-label small text-muted mb-1">
+                                Time {{ slot + 1 }}
+                            </label>
+                            <select
+                                class="form-select forecast-hour-select"
+                                name="forecast_hours"
+                                id="forecast_hour_{{ id }}_{{ slot }}"
+                                required
+                            >
+                                {% for h in range(24) %}
+                                    <option value="{{ h }}" {% if settings.forecast_hours[slot] == h %}selected{% endif %}>
+                                        {{ "%02d:00"|format(h) }}
+                                    </option>
+                                {% endfor %}
+                            </select>
+                        </div>
+                        {% endfor %}
+                    </div>
                 </div>
             {% elif boards[id].size == "small" %}
                 <!-- Station -->
@@ -117,7 +168,12 @@
 {% endblock %}
 
 {% block scripts %}
+<script
+    src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+    crossorigin=""
+></script>
 <script>
+    // Page reordering controls
     function updateMoveButtons(list) {
         const items = list.querySelectorAll('.page-order-item');
         items.forEach((item, index) => {
@@ -144,12 +200,113 @@
         });
     });
 
+    // Interactive OpenStreetMap location pickers (Leaflet)
+    const mapsByBoard = {};
+
+    function setBoardLocation(boardId, lat, lon, zoom) {
+        const latVal = Number(lat);
+        const lonVal = Number(lon);
+        const entry = mapsByBoard[boardId];
+        if (!entry) return;
+
+        document.getElementById(`lat_${boardId}`).value = latVal.toFixed(6);
+        document.getElementById(`lon_${boardId}`).value = lonVal.toFixed(6);
+        document.getElementById(`coords_display_${boardId}`).textContent =
+            `Selected: ${latVal.toFixed(5)}, ${lonVal.toFixed(5)}`;
+
+        entry.marker.setLatLng([latVal, lonVal]);
+        if (zoom) {
+            entry.map.setView([latVal, lonVal], zoom);
+        } else {
+            entry.map.panTo([latVal, lonVal]);
+        }
+    }
+
+    document.querySelectorAll('.location-map').forEach(mapEl => {
+        const boardId = mapEl.dataset.boardId;
+        let lat = parseFloat(mapEl.dataset.lat);
+        let lon = parseFloat(mapEl.dataset.lon);
+        const isDefault = Number.isNaN(lat) || Number.isNaN(lon) || (lat === 0 && lon === 0);
+
+        if (isDefault) {
+            // Sensible default center (Tynemouth / Newcastle) when not yet configured
+            lat = 55.0170;
+            lon = -1.4250;
+        }
+
+        const map = L.map(mapEl.id).setView([lat, lon], isDefault ? 11 : 13);
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            maxZoom: 19,
+            attribution: '&copy; OpenStreetMap contributors'
+        }).addTo(map);
+
+        const marker = L.marker([lat, lon], { draggable: true }).addTo(map);
+        mapsByBoard[boardId] = { map, marker };
+
+        if (isDefault) {
+            setBoardLocation(boardId, lat, lon);
+        }
+
+        map.on('click', event => {
+            setBoardLocation(boardId, event.latlng.lat, event.latlng.lng);
+        });
+
+        marker.on('dragend', () => {
+            const pos = marker.getLatLng();
+            setBoardLocation(boardId, pos.lat, pos.lng);
+        });
+    });
+
+    document.querySelectorAll('.use-my-location').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const boardId = btn.dataset.boardId;
+            const statusEl = document.getElementById(`geo_status_${boardId}`);
+
+            if (!navigator.geolocation) {
+                statusEl.textContent = 'Geolocation is not supported by your browser.';
+                return;
+            }
+
+            btn.disabled = true;
+            statusEl.textContent = 'Finding your location...';
+
+            navigator.geolocation.getCurrentPosition(
+                position => {
+                    setBoardLocation(
+                        boardId,
+                        position.coords.latitude,
+                        position.coords.longitude,
+                        13
+                    );
+                    statusEl.textContent = 'Location updated!';
+                    btn.disabled = false;
+                },
+                error => {
+                    statusEl.textContent = `Could not get location: ${error.message}`;
+                    btn.disabled = false;
+                },
+                { enableHighAccuracy: false, timeout: 10000 }
+            );
+        });
+    });
+
+    // Form validation (at least 1 page & warn on duplicate forecast hours)
     document.querySelectorAll('.board-settings-form').forEach(form => {
         form.addEventListener('submit', event => {
             const checked = form.querySelectorAll('input[name="pages"]:checked');
             if (checked.length === 0) {
                 event.preventDefault();
                 alert('Please select at least one page for this board.');
+                return;
+            }
+
+            const hourSelects = form.querySelectorAll('.forecast-hour-select');
+            if (hourSelects.length > 0) {
+                const values = Array.from(hourSelects).map(s => s.value);
+                if (new Set(values).size !== values.length) {
+                    event.preventDefault();
+                    alert('Please choose 4 different forecast hours.');
+                }
             }
         });
     });
