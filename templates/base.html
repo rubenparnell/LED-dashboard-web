@@ -54,6 +54,11 @@
         <li class="nav-item">
             <a class="nav-link {% if request.endpoint == 'main.link_device' %}active{% endif %}" href="{{ url_for('main.link_device') }}">Link a Board</a>
         </li>
+        {% if is_admin %}
+        <li class="nav-item">
+            <a class="nav-link {% if request.endpoint == 'main.admin' %}active{% endif %}" href="{{ url_for('main.admin') }}">Admin</a>
+        </li>
+        {% endif %}
     </ul>
     {% endif %}
 

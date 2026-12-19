@@ -1,8 +1,10 @@
-from flask import Blueprint, render_template, request, redirect, url_for, flash, jsonify, session
+from flask import Blueprint, render_template, request, redirect, url_for, flash, jsonify, session, abort
 from flask_login import login_user, login_required, logout_user, current_user
+from functools import wraps
 import requests
 import json
 import os
+import secrets
 import paho.mqtt.publish as publish
 import ssl
 import random
@@ -54,6 +56,29 @@ def get_contrast_background(hex_colour):
 
     # Light text? Use dark background. Dark text? Use light background.
     return "#000000" if brightness > 128 else "#ffffff"
+
+
+def is_admin_user(user):
+    if not user or not user.is_authenticated or not getattr(user, "email", None):
+        return False
+    raw = os.getenv("ADMIN_EMAILS", "")
+    admin_emails = {e.strip().lower() for e in raw.split(",") if e.strip()}
+    return user.email.strip().lower() in admin_emails
+
+
+def admin_required(f):
+    @wraps(f)
+    @login_required
+    def decorated(*args, **kwargs):
+        if not is_admin_user(current_user):
+            abort(403)
+        return f(*args, **kwargs)
+    return decorated
+
+
+@main.app_context_processor
+def inject_admin_flag():
+    return {"is_admin": is_admin_user(current_user)}
 
 
 # Routes
@@ -402,6 +427,94 @@ def update_settings():
         boardSettings=boardSettings,
         boards=boards,
         )
+
+
+@main.route('/admin', methods=['GET', 'POST'])
+@admin_required
+def admin():
+    if request.method == 'POST':
+        board_id = (request.form.get('board_id') or '').strip()
+        name = (request.form.get('name') or '').strip() or None
+        size = (request.form.get('size') or '').strip()
+        api_key = (request.form.get('api_key') or '').strip() or secrets.token_urlsafe(32)
+
+        if not board_id:
+            flash('Board ID is required.', 'danger')
+            return redirect(url_for('main.admin'))
+
+        if len(board_id) > 64:
+            flash('Board ID must be 64 characters or fewer.', 'danger')
+            return redirect(url_for('main.admin'))
+
+        if name and len(name) > 128:
+            flash('Board name must be 128 characters or fewer.', 'danger')
+            return redirect(url_for('main.admin'))
+
+        if size not in ('large', 'small'):
+            flash('Size must be either "large" or "small".', 'danger')
+            return redirect(url_for('main.admin'))
+
+        if len(api_key) > 128:
+            flash('API key must be 128 characters or fewer.', 'danger')
+            return redirect(url_for('main.admin'))
+
+        if Device.query.filter_by(board_id=board_id).first():
+            flash(f'A board with ID "{board_id}" already exists.', 'danger')
+            return redirect(url_for('main.admin'))
+
+        if Device.query.filter_by(api_key=api_key).first():
+            flash('That API key is already in use.', 'danger')
+            return redirect(url_for('main.admin'))
+
+        default_settings = (
+            {
+                "station1": "TYN",
+                "platform1": "1",
+                "station2": "TYN",
+                "platform2": "2",
+                "lat": 0.0,
+                "lon": 0.0,
+                "forecast_hours": [9, 12, 15, 18],
+            }
+            if size == 'large'
+            else {"station": "TYN"}
+        )
+
+        new_device = Device(
+            board_id=board_id,
+            api_key=api_key,
+            size=size,
+            name=name,
+            settings=default_settings,
+        )
+        db.session.add(new_device)
+        db.session.commit()
+        flash(f'Board "{board_id}" added successfully.', 'success')
+        return redirect(url_for('main.admin'))
+
+    devices = Device.query.order_by(Device.id.desc()).all()
+    board_rows = []
+    for device in devices:
+        linked_users = [link.user.email for link in device.user_device_links if link.user]
+        board_rows.append({
+            "device": device,
+            "mode": shared_state.board_mode.get(device.board_id),
+            "linked_users": linked_users,
+        })
+
+    return render_template('admin.html', board_rows=board_rows)
+
+
+@main.route('/admin/boards/<int:device_id>/delete', methods=['POST'])
+@admin_required
+def admin_delete_board(device_id):
+    device = Device.query.get_or_404(device_id)
+    UserDeviceLink.query.filter_by(device_id=device.id).delete()
+    Message.query.filter_by(board_id=device.board_id).delete()
+    db.session.delete(device)
+    db.session.commit()
+    flash(f'Board "{device.board_id}" deleted.', 'success')
+    return redirect(url_for('main.admin'))
 
 
 @main.route("/api/register-device", methods=["POST"])
