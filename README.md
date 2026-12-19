@@ -37,15 +37,15 @@ MQTT_PWD=YOUR_MQTT_PASSWORD
 ADMIN_EMAILS=you@example.com
 ```
 
-| Variable | Description |
-| --- | --- |
-| `FLASK_SECRET_KEY` | Session signing key (`python3 -c "import secrets; print(secrets.token_hex(32))"`). |
-| `DATABASE_URL` | SQLAlchemy URI — local PostgreSQL (`postgresql://...`), local SQLite (`sqlite:///...`), or remote DB. |
-| `MQTT_BROKER` | Hostname of the MQTT broker. |
-| `MQTT_PORT` | Broker TLS port (usually `8883`). |
-| `MQTT_USERNAME` | MQTT auth username. |
-| `MQTT_PWD` | MQTT auth password *(note: `departureBoard` uses `MQTT_PASSWORD`)*. |
-| `ADMIN_EMAILS` | Comma-separated list of user emails allowed to access `/admin` (case-insensitive). |
+| Variable             | Description                                                                                                |
+| -------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `FLASK_SECRET_KEY` | Session signing key (`python3 -c "import secrets; print(secrets.token_hex(32))"`).                       |
+| `DATABASE_URL`     | SQLAlchemy URI — local PostgreSQL (`postgresql://...`), local SQLite (`sqlite:///...`), or remote DB. |
+| `MQTT_BROKER`      | Hostname of the MQTT broker.                                                                               |
+| `MQTT_PORT`        | Broker TLS port (usually `8883`).                                                                        |
+| `MQTT_USERNAME`    | MQTT auth username.                                                                                        |
+| `MQTT_PWD`         | MQTT auth password *(note: `departureBoard` uses `MQTT_PASSWORD`)*.                                  |
+| `ADMIN_EMAILS`     | Comma-separated list of user emails allowed to access `/admin` (case-insensitive).                       |
 
 ---
 
@@ -91,6 +91,7 @@ Look for `Website MQTT client connected with result code 0` in the logs.
 2. **Database:** Create a PostgreSQL database/user (or configure SQLite in `DATABASE_URL`).
 3. **App & Venv:** Clone repo, create `venv`, `pip install -r requirements.txt`, create `.env`, run `flask db upgrade` (with `.env` exported).
 4. **Systemd service (`/etc/systemd/system/led-dashboard.service`):**
+
    ```ini
    [Unit]
    Description=LED Dashboard Web (Gunicorn)
@@ -115,6 +116,7 @@ Look for `Website MQTT client connected with result code 0` in the logs.
    [Install]
    WantedBy=multi-user.target
    ```
+
    Enable with:
    ```bash
    sudo chown -R www-data:www-data /var/www/LED-dashboard-web

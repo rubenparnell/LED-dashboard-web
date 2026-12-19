@@ -183,52 +183,32 @@ def messages():
 
         if form_name == "colour_form":
             userColour = request.form.get("userColour")
+            current_user.colour = userColour
+            db.session.commit()
 
             # get user board links
             userBoards = UserDeviceLink.query.filter_by(user_id=current_user.id).all()
             for board in userBoards:
-                publish.single(
-                    f"boards/{board.device.board_id}/message",
-                    "colour updated",
-                    hostname=MQTT_BROKER,
-                    port=MQTT_PORT,
-                    auth={
-                        'username': MQTT_USERNAME,
-                        'password': MQTT_PWD
-                    },
-                    tls={
-                        'tls_version': ssl.PROTOCOL_TLSv1_2
-                    }
-                )
+                try:
+                    _mqtt_publish(f"boards/{board.device.board_id}/message", "colour updated")
+                except Exception as exc:
+                    print(f"MQTT colour update notify failed: {exc}")
 
-            current_user.colour = userColour
-            db.session.commit()
             flash("Colour Updated.", "success")
 
         elif form_name == "message_form":
             board_id = request.form.get("board_id")
-            message = request.form.get("message")
+            message = (request.form.get("message") or "").strip()
             if message:
-                payload = {
-                    "message":message
-                }
-                publish.single(
-                    f"boards/{board_id}/message",
-                    json.dumps(payload),
-                    hostname=MQTT_BROKER,
-                    port=MQTT_PORT,
-                    auth={
-                        'username': MQTT_USERNAME,
-                        'password': MQTT_PWD
-                    },
-                    tls={
-                        'tls_version': ssl.PROTOCOL_TLSv1_2
-                    }
-                )
-
                 msg = Message(user_id=current_user.id, board_id=board_id, message=message)
                 db.session.add(msg)
                 db.session.commit()
+
+                try:
+                    _mqtt_publish(f"boards/{board_id}/message", json.dumps({"message": message}))
+                except Exception as exc:
+                    print(f"MQTT new message notify failed: {exc}")
+
                 flash("Message added.", "success")
 
         return redirect(url_for("main.messages"))
@@ -239,14 +219,32 @@ def messages():
 
     # Get messages for each linked device
     messages_by_device = {}
+    messages_json_by_board = {}
     for device in devices:
-        messages = Message.query.filter_by(board_id=device.board_id).order_by(Message.id.desc()).all()
-        for message in messages:
+        device_messages = Message.query.filter_by(board_id=device.board_id).order_by(Message.id.desc()).all()
+        for message in device_messages:
             user_colour = message.user.colour
             message.text_bg = get_contrast_background(user_colour)
-        messages_by_device[device] = messages
+        messages_by_device[device] = device_messages
 
-    return render_template("messages.html", messages_by_device=messages_by_device, devices=devices)
+        # Chronological order (matches /get_messages/<board_id> on the real LED board)
+        messages_json_by_board[device.board_id] = [
+            {
+                "id": m.id,
+                "text": m.message or "",
+                "colour": m.user.colour,
+                "user_email": m.user.email,
+                "is_current_user": m.user_id == current_user.id,
+            }
+            for m in reversed(device_messages)
+        ]
+
+    return render_template(
+        "messages.html",
+        messages_by_device=messages_by_device,
+        messages_json_by_board=messages_json_by_board,
+        devices=devices,
+    )
 
 
 @main.route("/messages/delete/<int:message_id>", methods=["POST"])

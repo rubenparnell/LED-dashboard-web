@@ -2,45 +2,130 @@
 
 {% block title %}Messages{% endblock %}
 
+{% block head %}
+<style>
+    .led-composer-bezel {
+        background: #0d0d0d;
+        border: 8px solid #222;
+        border-radius: 12px;
+        padding: 12px;
+        box-shadow: inset 0 0 16px rgba(0, 0, 0, 0.95), 0 6px 20px rgba(0, 0, 0, 0.35);
+        cursor: text;
+        transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+    .led-composer-bezel.focused {
+        border-color: #f67319;
+        box-shadow: inset 0 0 16px rgba(0, 0, 0, 0.95), 0 0 0 3px rgba(246, 115, 25, 0.3);
+    }
+    .led-composer-screen {
+        position: relative;
+        width: 100%;
+        aspect-ratio: 2 / 1;
+        background: #000;
+        border-radius: 4px;
+        overflow: hidden;
+    }
+    .led-composer-screen canvas {
+        width: 100%;
+        height: 100%;
+        display: block;
+        image-rendering: pixelated;
+        image-rendering: crisp-edges;
+    }
+    .led-composer-grid {
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+        background-image:
+            linear-gradient(to right, rgba(0, 0, 0, 0.25) 1px, transparent 1px),
+            linear-gradient(to bottom, rgba(0, 0, 0, 0.25) 1px, transparent 1px);
+        background-size: calc(100% / 96) calc(100% / 48);
+    }
+    .msg-colour-dot {
+        display: inline-block;
+        width: 12px;
+        height: 12px;
+        border-radius: 3px;
+        vertical-align: middle;
+        border: 1px solid rgba(0, 0, 0, 0.25);
+        margin-right: 6px;
+    }
+</style>
+{% endblock %}
+
 {% block content %}
-    <h2 class="mb-4">Messages by Board</h2>
+    <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+        <h2 class="mb-0">Messages by Board</h2>
+        <form method="POST" action="{{ url_for('main.messages') }}" class="d-flex align-items-center gap-2">
+            <input type="hidden" name="form_name" value="colour_form">
+            <label for="userColour" class="form-label mb-0 small text-muted"><strong>Your colour:</strong></label>
+            <input type="color" id="userColour" name="userColour" value="{{ current_user.colour }}" class="form-control form-control-color" title="Choose your colour">
+            <button type="submit" class="btn btn-sm btn-outline-primary">Save Colour</button>
+        </form>
+    </div>
 
-    <form method="POST" action="{{ url_for('main.messages') }}" class="mb-4">
-        <input type="hidden" name="form_name" value="colour_form">
-        <div class="row g-2 align-items-center my-3">
-            <div class="col-auto">
-                <label for="userColour" class="form-label mb-0 me-2"><strong>Select your colour:</strong></label>
+    {% if devices | length == 0 %}
+        <div class="alert alert-info">
+            You have no boards linked to your account yet. <a href="{{ url_for('main.link_device') }}">Link a board</a> to send messages.
+        </div>
+    {% else %}
+    <!-- Live LED Message Composer -->
+    <div class="card shadow-sm mb-4">
+        <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
+            <div>
+                <strong>Live Board Preview &amp; Composer</strong>
+                <span class="text-muted small ms-2">Click the screen and start typing</span>
             </div>
-            <div class="col-auto">
-                <input type="color" id="userColour" name="userColour" value="{{ current_user.colour }}" class="form-control form-control-color" title="Choose your colour">
-            </div>
-            <div class="col-auto">
-                <button type="submit" class="btn btn-primary">Update Colour</button>
+            <div class="d-flex align-items-center gap-2">
+                <button type="button" class="btn btn-sm btn-outline-secondary" id="prevPreviewPage" title="Previous page">&larr;</button>
+                <span class="small text-muted" id="previewPageLabel">Page 1/1</span>
+                <button type="button" class="btn btn-sm btn-outline-secondary" id="nextPreviewPage" title="Next page">&rarr;</button>
             </div>
         </div>
-    </form>
+        <div class="card-body">
+            <form method="POST" action="{{ url_for('main.messages') }}" id="messageForm">
+                <input type="hidden" name="form_name" value="message_form">
 
-    <!-- Message Form -->
-    <form method="POST" action="{{ url_for('main.messages') }}">
-        <input type="hidden" name="form_name" value="message_form">
-        <div class="row g-2 align-items-center mb-4 border rounded p-3">
-            <h5 class="p-0 m-0 mb-2">New Message</h5>
-            <div class="col-md-4 m-0">
-                <select name="board_id" class="form-select" required>
-                    <option value="" disabled selected required>Select Device</option>
-                    {% for device in devices %}
-                        <option value="{{ device.board_id }}">{{ device.name ~ ' Board' if device.name else 'Board ' ~ device.board_id }}</option>
-                    {% endfor %}
-                </select>
-            </div>
-            <div class="col-md-6 m-0">
-                <input type="text" name="message" class="form-control" placeholder="Type a message..." required autofocus>
-            </div>
-            <div class="col-md-2 m-0">
-                <button type="submit" class="btn btn-primary w-100">Send</button>
-            </div>
+                <div class="led-composer-bezel mb-3" id="ledBezel" tabindex="0">
+                    <div class="led-composer-screen">
+                        <canvas id="ledMessageCanvas" width="96" height="48"></canvas>
+                        <div class="led-composer-grid"></div>
+                    </div>
+                </div>
+
+                <div class="row g-2 align-items-center">
+                    <div class="col-md-4">
+                        <select name="board_id" id="boardSelect" class="form-select" required>
+                            {% for device in devices %}
+                                <option value="{{ device.board_id }}" {% if loop.first %}selected{% endif %}>
+                                    {{ device.name ~ ' Board' if device.name else 'Board ' ~ device.board_id }}
+                                </option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="col-md-6">
+                        <input
+                            type="text"
+                            name="message"
+                            id="messageInput"
+                            class="form-control"
+                            placeholder="Type your message to preview on the board..."
+                            autocomplete="off"
+                            required
+                            autofocus
+                        >
+                    </div>
+                    <div class="col-md-2">
+                        <button type="submit" class="btn btn-primary w-100">Send</button>
+                    </div>
+                </div>
+                <div class="d-flex justify-content-between align-items-center mt-2 small text-muted flex-wrap gap-2">
+                    <span id="draftStats">Exact 4&times;6 LED font &middot; 24 chars/line (21 on bottom line)</span>
+                    <span id="charCount">0 chars</span>
+                </div>
+            </form>
         </div>
-    </form>
+    </div>
 
     <!-- Messages by Device -->
     {% for device, messages in messages_by_device.items() %}
@@ -58,7 +143,7 @@
                         <li class="list-group-item d-flex justify-content-between align-items-center" style="background-color: {{ message.user.colour }}; color: {{ message.text_bg }} !important;">
                             <div>
                                 {{ message.message }}
-                                <small class="d-block">
+                                <small class="d-block opacity-75">
                                     By {{ message.user.email }}
                                 </small>
                             </div>
@@ -76,26 +161,260 @@
         </div>
     </div>
     {% endfor %}
-</div>
+    {% endif %}
+{% endblock %}
 
+{% block scripts %}
+{% if devices | length > 0 %}
 <script>
-    const messageInput = document.querySelector('input[name="message"]');
-    const deviceSelect = document.querySelector('select[name="device_id"]');
+    const MESSAGES_BY_BOARD = {{ messages_json_by_board | tojson }};
+    const RAIN_COLOUR = '#21e3fd';
+    const PRIMARY_COLOUR = '#f67319';
+    const LINES_PER_PAGE = 8;
+    const NORMAL_WIDTH = 24;
+    const LAST_LINE_WIDTH = 21;
 
-    messageInput.addEventListener("keypress", function (e) {
-        if (e.key === "Enter") {
-            e.preventDefault();
+    const canvas = document.getElementById('ledMessageCanvas');
+    const ctx = canvas.getContext('2d');
+    const boardSelect = document.getElementById('boardSelect');
+    const messageInput = document.getElementById('messageInput');
+    const colourInput = document.getElementById('userColour');
+    const ledBezel = document.getElementById('ledBezel');
+    const prevBtn = document.getElementById('prevPreviewPage');
+    const nextBtn = document.getElementById('nextPreviewPage');
+    const pageLabel = document.getElementById('previewPageLabel');
+    const charCount = document.getElementById('charCount');
 
-            // Check if a device is selected
-            if (!deviceSelect.value) {
-                alert("Please select a device before sending a message.");
-                deviceSelect.focus();
-                return;
+    let fontData = null;
+    let previewPage = 0;
+    let totalPages = 1;
+    let cursorVisible = true;
+    let manualPage = false;
+
+    // Load the exact 4x6.bdf bitmap glyphs
+    fetch('/static/font_4x6.json')
+        .then(r => r.json())
+        .then(data => {
+            fontData = data;
+            renderCanvas();
+        })
+        .catch(() => {
+            renderCanvas();
+        });
+
+    function wrapMessages(messages) {
+        const allLines = [];
+        for (const msg of messages) {
+            const text = String(msg.text || '');
+            const colour = msg.colour || PRIMARY_COLOUR;
+            const isDraft = Boolean(msg.isDraft);
+            if (!text.trim() && !isDraft) continue;
+
+            const words = text.trim() ? text.trim().split(/\s+/) : [];
+            let currentLine = '';
+
+            const currentLimit = () => ((allLines.length + 1) % LINES_PER_PAGE === 0 ? LAST_LINE_WIDTH : NORMAL_WIDTH);
+
+            if (words.length === 0 && isDraft) {
+                allLines.push({ text: '', colour, isDraft: true, endsDraft: true });
+                continue;
             }
 
-            // Submit the form
-            this.form.submit();
+            for (const rawWord of words) {
+                let word = rawWord;
+                let limit = currentLimit();
+                if (!currentLine) {
+                    while (word.length > limit) {
+                        allLines.push({ text: word.slice(0, limit), colour, isDraft, endsDraft: false });
+                        word = word.slice(limit);
+                        limit = currentLimit();
+                    }
+                    currentLine = word;
+                } else if (currentLine.length + 1 + word.length <= limit) {
+                    currentLine += ' ' + word;
+                } else {
+                    allLines.push({ text: currentLine, colour, isDraft, endsDraft: false });
+                    limit = currentLimit();
+                    while (word.length > limit) {
+                        allLines.push({ text: word.slice(0, limit), colour, isDraft, endsDraft: false });
+                        word = word.slice(limit);
+                        limit = currentLimit();
+                    }
+                    currentLine = word;
+                }
+            }
+
+            if (currentLine) {
+                allLines.push({ text: currentLine, colour, isDraft, endsDraft: isDraft });
+            }
+        }
+        return allLines;
+    }
+
+    function drawBitmapText(text, x, y, colour) {
+        if (!fontData) {
+            ctx.fillStyle = colour;
+            ctx.font = '6px monospace';
+            ctx.textBaseline = 'top';
+            ctx.fillText(text, x, y);
+            return x + text.length * 4;
+        }
+
+        const glyphs = fontData.glyphs;
+        ctx.fillStyle = colour;
+        let curX = x;
+        for (const ch of text) {
+            const glyph = glyphs[ch] || glyphs['?'];
+            if (glyph) {
+                const rows = glyph.r;
+                for (let row = 0; row < rows.length; row++) {
+                    const bits = rows[row];
+                    for (let col = 0; col < 4; col++) {
+                        if ((bits >> (3 - col)) & 1) {
+                            ctx.fillRect(curX + col, y + row, 1, 1);
+                        }
+                    }
+                }
+                curX += glyph.w;
+            } else {
+                curX += fontData.default_w || 4;
+            }
+        }
+        return curX;
+    }
+
+    function renderCanvas() {
+        const boardId = boardSelect.value;
+        const userColour = colourInput ? colourInput.value : PRIMARY_COLOUR;
+        const draftText = messageInput.value;
+
+        // Clear to LED black
+        ctx.fillStyle = '#000000';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        const existing = (MESSAGES_BY_BOARD[boardId] || []).map(m => ({
+            text: m.text,
+            colour: m.is_current_user ? userColour : m.colour,
+            isDraft: false,
+        }));
+
+        // Always include the live draft (or empty cursor slot when focused/empty)
+        existing.push({
+            text: draftText,
+            colour: userColour,
+            isDraft: true,
+        });
+
+        const allLines = wrapMessages(existing);
+        totalPages = Math.max(1, Math.ceil(allLines.length / LINES_PER_PAGE));
+
+        // Auto-follow the user's draft page while typing unless they manually browsed
+        if (!manualPage) {
+            const draftLineIdx = allLines.findIndex(l => l.endsDraft);
+            if (draftLineIdx >= 0) {
+                previewPage = Math.floor(draftLineIdx / LINES_PER_PAGE);
+            } else {
+                previewPage = totalPages - 1;
+            }
+        }
+        previewPage = Math.max(0, Math.min(previewPage, totalPages - 1));
+
+        const start = previewPage * LINES_PER_PAGE;
+        const visibleLines = allLines.slice(start, start + LINES_PER_PAGE);
+
+        let y = 0;
+        for (const line of visibleLines) {
+            const endX = drawBitmapText(line.text, 0, y, line.colour);
+            if (line.endsDraft && cursorVisible && document.activeElement === messageInput) {
+                // Draw crisp 1x5 blinking pixel cursor
+                const cursorX = Math.min(canvas.width - 2, endX + (line.text.length > 0 && draftText.endsWith(' ') ? 3 : 0));
+                ctx.fillStyle = userColour;
+                ctx.fillRect(cursorX, y, 2, 5);
+            }
+            y += 6;
+        }
+
+        // Draw page indicator in bottom-right corner (matches departureBoard/views/messages.py)
+        const pageText = `${previewPage + 1}/${totalPages}`;
+        const pageWidth = fontData
+            ? [...pageText].reduce((sum, ch) => sum + ((fontData.glyphs[ch] || { w: 4 }).w), 0)
+            : pageText.length * 4;
+        drawBitmapText(pageText, canvas.width - pageWidth, canvas.height - 6, RAIN_COLOUR);
+
+        // Update UI controls
+        pageLabel.textContent = `Page ${previewPage + 1}/${totalPages}`;
+        prevBtn.disabled = previewPage === 0;
+        nextBtn.disabled = previewPage >= totalPages - 1;
+        charCount.textContent = `${draftText.length} char${draftText.length === 1 ? '' : 's'}`;
+    }
+
+    // Clicking the LED bezel focuses the message input
+    ledBezel.addEventListener('click', () => messageInput.focus());
+    messageInput.addEventListener('focus', () => {
+        ledBezel.classList.add('focused');
+        cursorVisible = true;
+        renderCanvas();
+    });
+    messageInput.addEventListener('blur', () => {
+        ledBezel.classList.remove('focused');
+        renderCanvas();
+    });
+
+    messageInput.addEventListener('input', () => {
+        manualPage = false;
+        cursorVisible = true;
+        renderCanvas();
+    });
+
+    boardSelect.addEventListener('change', () => {
+        manualPage = false;
+        renderCanvas();
+    });
+
+    if (colourInput) {
+        colourInput.addEventListener('input', renderCanvas);
+    }
+
+    prevBtn.addEventListener('click', () => {
+        manualPage = true;
+        previewPage = Math.max(0, previewPage - 1);
+        renderCanvas();
+    });
+
+    nextBtn.addEventListener('click', () => {
+        manualPage = true;
+        previewPage = Math.min(totalPages - 1, previewPage + 1);
+        renderCanvas();
+    });
+
+    messageInput.addEventListener('keydown', e => {
+        if (e.key === 'Enter') {
+            e.preventDefault();
+            if (!boardSelect.value) {
+                alert('Please select a device before sending a message.');
+                boardSelect.focus();
+                return;
+            }
+            if (!messageInput.value.trim()) {
+                return;
+            }
+            messageInput.form.submit();
         }
     });
+
+    // Blinking cursor timer
+    setInterval(() => {
+        if (document.activeElement === messageInput) {
+            cursorVisible = !cursorVisible;
+            renderCanvas();
+        }
+    }, 530);
+
+    // Initial focus highlight
+    if (document.activeElement === messageInput) {
+        ledBezel.classList.add('focused');
+    }
+    renderCanvas();
 </script>
+{% endif %}
 {% endblock %}
