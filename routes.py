@@ -12,7 +12,7 @@ import ssl
 import random
 from models import User, Device, UserDeviceLink, Message
 from models import db
-from incoming_mqtt_handler import start_website_mqtt_listener, shared_state
+from incoming_mqtt_handler import start_website_mqtt_listener, shared_state, publish_message
 from pages import build_ordered_page_list, get_default_page_ids, sanitize_pages
 
 main = Blueprint('main', __name__)
@@ -50,6 +50,25 @@ def load_settings(board_id):
 
 def convertStationCode(code):
     return stations.get(code, "Unknown")
+
+
+def _mqtt_publish(topic: str, payload: str) -> None:
+    """Publish via the persistent MQTT client, falling back to publish.single if disconnected."""
+    if publish_message(topic, payload):
+        return
+    publish.single(
+        topic,
+        payload,
+        hostname=MQTT_BROKER,
+        port=MQTT_PORT,
+        auth={
+            'username': MQTT_USERNAME,
+            'password': MQTT_PWD
+        },
+        tls={
+            'tls_version': ssl.PROTOCOL_TLSv1_2
+        }
+    )
 
 
 def get_contrast_background(hex_colour):
@@ -639,6 +658,34 @@ def api_get_board_status(board_id):
     })
 
 
+@main.route('/api/board/<board_id>/stream', methods=['GET'])
+@login_required
+def api_board_stream(board_id):
+    device = Device.query.filter_by(board_id=board_id).first()
+    if not device:
+        abort(404)
+    link = UserDeviceLink.query.filter_by(user_id=current_user.id, device_id=device.id).first()
+    if not link and not is_admin_user(current_user):
+        abort(403)
+
+    def event_stream():
+        version, snapshot = shared_state.get_snapshot(board_id)
+        yield f"data: {json.dumps(snapshot)}\n\n"
+        while True:
+            version, snapshot, changed = shared_state.wait_for_update(board_id, version, timeout=15.0)
+            if changed:
+                yield f"data: {json.dumps(snapshot)}\n\n"
+            else:
+                # Heartbeat keeps the connection alive through proxies
+                yield ": keepalive\n\n"
+
+    headers = {
+        "Cache-Control": "no-cache",
+        "X-Accel-Buffering": "no",  # Disable Nginx response buffering for instant SSE push
+    }
+    return Response(event_stream(), mimetype="text/event-stream", headers=headers)
+
+
 @main.route('/api/board/<board_id>/command', methods=['POST'])
 @login_required
 def api_board_command(board_id):
@@ -662,19 +709,7 @@ def api_board_command(board_id):
         payload["mode"] = mode
 
     try:
-        publish.single(
-            f"boards/{board_id}/command",
-            json.dumps(payload),
-            hostname=MQTT_BROKER,
-            port=MQTT_PORT,
-            auth={
-                'username': MQTT_USERNAME,
-                'password': MQTT_PWD
-            },
-            tls={
-                'tls_version': ssl.PROTOCOL_TLSv1_2
-            }
-        )
+        _mqtt_publish(f"boards/{board_id}/command", json.dumps(payload))
         return jsonify({"ok": True, "sent": payload}), 200
     except Exception as exc:
         print(f"Failed to send board command: {exc}")

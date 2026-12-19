@@ -158,9 +158,17 @@
 
 {% block scripts %}
 <script>
+    const lastFrameTs = {};
+
     async function sendBoardCommand(boardId, payload, buttonEl) {
         const feedbackEl = document.getElementById(`cmd_feedback_${boardId}`);
         if (buttonEl) buttonEl.disabled = true;
+
+        // Optimistic UI update when jumping directly to a mode
+        if (payload.action === 'set_mode' && payload.mode) {
+            updateActiveModeUI(boardId, payload.mode);
+        }
+
         try {
             const resp = await fetch(`/api/board/${encodeURIComponent(boardId)}/command`, {
                 method: 'POST',
@@ -169,8 +177,7 @@
             });
             const data = await resp.json().catch(() => ({}));
             if (resp.ok) {
-                if (feedbackEl) feedbackEl.textContent = 'Command sent to board.';
-                setTimeout(() => refreshBoard(boardId), 350);
+                if (feedbackEl) feedbackEl.textContent = 'Command sent.';
             } else {
                 if (feedbackEl) feedbackEl.textContent = data.error || 'Failed to send command.';
             }
@@ -198,38 +205,56 @@
         });
     }
 
-    async function refreshBoard(boardId) {
-        try {
-            const statusResp = await fetch(`/api/board/${encodeURIComponent(boardId)}/status`, { cache: 'no-store' });
-            if (!statusResp.ok) return;
-            const status = await statusResp.json();
+    function applyBoardSnapshot(status) {
+        const boardId = status.board_id;
+        if (!boardId) return;
 
-            updateActiveModeUI(boardId, status.mode);
+        updateActiveModeUI(boardId, status.mode);
 
+        const statusEl = document.getElementById(`live_status_${boardId}`);
+        if (statusEl) {
+            const dotClass = status.online ? 'status-online' : 'status-offline';
+            const label = status.online ? 'Live' : 'Offline';
+            statusEl.innerHTML = `<span class="status-dot ${dotClass}"></span>${label}`;
+        }
+
+        if (status.has_frame && status.frame_ts && status.frame_ts !== lastFrameTs[boardId]) {
+            lastFrameTs[boardId] = status.frame_ts;
+            const img = document.getElementById(`preview_img_${boardId}`);
+            const empty = document.getElementById(`preview_empty_${boardId}`);
+            if (img) {
+                const nextUrl = `/api/board/${encodeURIComponent(boardId)}/frame?ts=${encodeURIComponent(status.frame_ts)}`;
+                const loader = new Image();
+                loader.onload = () => {
+                    img.src = nextUrl;
+                    img.classList.remove('d-none');
+                    if (empty) empty.classList.add('d-none');
+                };
+                loader.src = nextUrl;
+            }
+        }
+    }
+
+    function connectBoardStream(boardId) {
+        const url = `/api/board/${encodeURIComponent(boardId)}/stream`;
+        const source = new EventSource(url);
+
+        source.onmessage = event => {
+            try {
+                const snapshot = JSON.parse(event.data);
+                applyBoardSnapshot(snapshot);
+            } catch (_) {
+                // Ignore malformed events
+            }
+        };
+
+        source.onerror = () => {
             const statusEl = document.getElementById(`live_status_${boardId}`);
             if (statusEl) {
-                const dotClass = status.online ? 'status-online' : 'status-offline';
-                const label = status.online ? 'Live' : 'Offline';
-                statusEl.innerHTML = `<span class="status-dot ${dotClass}"></span>${label}`;
+                statusEl.innerHTML = '<span class="status-dot status-offline"></span>Reconnecting';
             }
-
-            if (status.has_frame) {
-                const img = document.getElementById(`preview_img_${boardId}`);
-                const empty = document.getElementById(`preview_empty_${boardId}`);
-                if (img) {
-                    const nextUrl = `/api/board/${encodeURIComponent(boardId)}/frame?t=${Date.now()}`;
-                    const loader = new Image();
-                    loader.onload = () => {
-                        img.src = nextUrl;
-                        img.classList.remove('d-none');
-                        if (empty) empty.classList.add('d-none');
-                    };
-                    loader.src = nextUrl;
-                }
-            }
-        } catch (_) {
-            // Silently ignore transient polling errors
-        }
+            // EventSource automatically reconnects
+        };
     }
 
     document.querySelectorAll('.board-cmd-btn').forEach(btn => {
@@ -244,14 +269,8 @@
         });
     });
 
-    const boardIds = Array.from(document.querySelectorAll('.board-card')).map(card => card.dataset.boardId);
-    boardIds.forEach(boardId => {
-        refreshBoard(boardId);
+    document.querySelectorAll('.board-card').forEach(card => {
+        connectBoardStream(card.dataset.boardId);
     });
-    if (boardIds.length > 0) {
-        setInterval(() => {
-            boardIds.forEach(boardId => refreshBoard(boardId));
-        }, 1000);
-    }
 </script>
 {% endblock %}
