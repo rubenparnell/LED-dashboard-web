@@ -1,0 +1,292 @@
+{% extends "base.html" %}
+
+{% block title %}{% if page %}Edit Page — {{ page.label }}{% else %}New Custom Page{% endif %}{% endblock %}
+
+{% block head %}
+<style>
+    .led-preview-bezel {
+        background: #0d0d0d;
+        border: 8px solid #222;
+        border-radius: 10px;
+        padding: 10px;
+        box-shadow: inset 0 0 14px rgba(0, 0, 0, 0.95);
+    }
+    .led-preview-screen {
+        position: relative;
+        width: 100%;
+        aspect-ratio: 2 / 1;
+        background: #000;
+        border-radius: 3px;
+        overflow: hidden;
+    }
+    .led-preview-screen canvas {
+        width: 100%;
+        height: 100%;
+        display: block;
+        image-rendering: pixelated;
+        image-rendering: crisp-edges;
+    }
+    .led-preview-grid {
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+        background-image:
+            linear-gradient(to right, rgba(0, 0, 0, 0.25) 1px, transparent 1px),
+            linear-gradient(to bottom, rgba(0, 0, 0, 0.25) 1px, transparent 1px);
+        background-size: calc(100% / 96) calc(100% / 48);
+    }
+    .code-editor {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 0.85rem;
+    }
+</style>
+{% endblock %}
+
+{% block content %}
+    <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+        <h2 class="mb-0">{% if page %}Edit Page: {{ page.label }}{% else %}Create Custom Page{% endif %}</h2>
+        <a href="{{ url_for('main.admin_pages') }}" class="btn btn-outline-secondary">&larr; Back to Custom Pages</a>
+    </div>
+
+    <form method="POST" class="row g-4">
+        <!-- Left column: Live 96x48 Preview + Metadata -->
+        <div class="col-12 col-lg-5">
+            <div class="card shadow-sm mb-3">
+                <div class="card-header">
+                    <strong>Live 96&times;48 Preview</strong>
+                </div>
+                <div class="card-body">
+                    <div class="led-preview-bezel mb-2">
+                        <div class="led-preview-screen">
+                            <canvas id="pagePreviewCanvas" width="96" height="48"></canvas>
+                            <div class="led-preview-grid"></div>
+                        </div>
+                    </div>
+                    <div id="previewError" class="small text-danger mb-2"></div>
+                    <label for="sampleData" class="form-label small text-muted mb-1">Preview Variables (JSON, not saved)</label>
+                    <textarea id="sampleData" class="form-control code-editor" rows="3">{"message": "Hello world!", "time": "21:45", "date": "Sat 19 Dec", "temp": "14°C"}</textarea>
+                </div>
+            </div>
+
+            <div class="card shadow-sm">
+                <div class="card-header"><strong>Page Details</strong></div>
+                <div class="card-body row g-3">
+                    <div class="col-12">
+                        <label for="label" class="form-label">Display Label</label>
+                        <input type="text" class="form-control" id="label" name="label" maxlength="64"
+                            value="{{ form_data.get('label', page.label if page else '') }}"
+                            placeholder="e.g. Bin Collection" required>
+                    </div>
+                    <div class="col-12">
+                        <label for="slug" class="form-label">Slug (mode ID)</label>
+                        <input type="text" class="form-control code-editor" id="slug" name="slug" maxlength="64"
+                            value="{{ form_data.get('slug', page.slug if page else '') }}"
+                            placeholder="e.g. bin_day" required>
+                        <div class="form-text">Lowercase letters, numbers, <code>_</code> or <code>-</code>.</div>
+                    </div>
+                    <div class="col-6">
+                        <label for="refresh_seconds" class="form-label">Refresh (sec)</label>
+                        <input type="number" class="form-control" id="refresh_seconds" name="refresh_seconds" min="5" max="86400"
+                            value="{{ form_data.get('refresh_seconds', page.refresh_seconds if page else 60) }}">
+                    </div>
+                    <div class="col-6">
+                        <label class="form-label d-block">Board Sizes</label>
+                        {% set active_sizes = page.sizes if page else ['large'] %}
+                        <div class="form-check form-check-inline">
+                            <input class="form-check-input" type="checkbox" name="sizes" value="large" id="size_large" {% if 'large' in active_sizes %}checked{% endif %}>
+                            <label class="form-check-label" for="size_large">large</label>
+                        </div>
+                        <div class="form-check form-check-inline">
+                            <input class="form-check-input" type="checkbox" name="sizes" value="small" id="size_small" {% if 'small' in active_sizes %}checked{% endif %}>
+                            <label class="form-check-label" for="size_small">small</label>
+                        </div>
+                    </div>
+                    <div class="col-12">
+                        <div class="form-check form-switch">
+                            <input class="form-check-input" type="checkbox" id="enabled" name="enabled" {% if not page or page.enabled %}checked{% endif %}>
+                            <label class="form-check-label" for="enabled">Enabled (broadcast in manifest to all boards)</label>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Right column: Layout JSON + Optional Data Source -->
+        <div class="col-12 col-lg-7">
+            <div class="card shadow-sm mb-3">
+                <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
+                    <strong>Layout Blueprint (JSON)</strong>
+                    <div class="btn-group btn-group-sm">
+                        <button type="button" class="btn btn-outline-secondary preset-btn" data-preset="card">Header Card</button>
+                        <button type="button" class="btn btn-outline-secondary preset-btn" data-preset="api">API Value</button>
+                        <button type="button" class="btn btn-outline-secondary preset-btn" data-preset="qr">QR Card</button>
+                    </div>
+                </div>
+                <div class="card-body">
+                    <textarea id="layoutJson" name="layout_json" class="form-control code-editor" rows="13" required>{{ default_layout_json }}</textarea>
+                    <div class="form-text mt-2">
+                        Supported elements:
+                        <code>text</code> (<code>x, y, font: 4x6|5x8|10x20, colour, value, align</code>),
+                        <code>line</code> (<code>x1, y1, x2, y2, colour, width</code>),
+                        <code>rect</code> (<code>x, y, w, h, fill, outline</code>),
+                        <code>qr</code> (<code>x, y, size, value</code>).
+                    </div>
+                </div>
+            </div>
+
+            <div class="card shadow-sm mb-3">
+                <div class="card-header"><strong>Data Source (Optional JSON)</strong></div>
+                <div class="card-body">
+                    <textarea id="dataSourceJson" name="data_source_json" class="form-control code-editor" rows="5" placeholder='{"url": "https://api.example.com/status", "ttl": 300, "fields": {"message": "data.text"}}'>{% if form_data.get('data_source_json') %}{{ form_data.get('data_source_json') }}{% elif page and page.data_source %}{{ page.data_source | tojson(indent=2) }}{% endif %}</textarea>
+                    <div class="form-text">
+                        Boards fetch this URL periodically and substitute <code>&#123;&#123; field &#125;&#125;</code> variables using dot-paths. Built-in vars: <code>time</code>, <code>date</code>, <code>board_id</code>, <code>lat</code>, <code>lon</code>.
+                    </div>
+                </div>
+            </div>
+
+            <div class="d-flex justify-content-end gap-2">
+                <a href="{{ url_for('main.admin_pages') }}" class="btn btn-outline-secondary">Cancel</a>
+                <button type="submit" class="btn btn-primary">Save &amp; Broadcast to All Boards</button>
+            </div>
+        </div>
+    </form>
+{% endblock %}
+
+{% block scripts %}
+<script>
+    const canvas = document.getElementById('pagePreviewCanvas');
+    const ctx = canvas.getContext('2d');
+    const layoutEl = document.getElementById('layoutJson');
+    const sampleEl = document.getElementById('sampleData');
+    const errEl = document.getElementById('previewError');
+
+    let fontData = null;
+    fetch('/static/font_4x6.json')
+        .then(r => r.json())
+        .then(data => { fontData = data; renderPreview(); })
+        .catch(() => renderPreview());
+
+    const PRESETS = {
+        card: [
+            { type: "rect", x: 0, y: 0, w: 96, h: 9, fill: "#1f2937" },
+            { type: "text", x: 2, y: 2, font: "4x6", colour: "#06ea31", value: "NOTICE" },
+            { type: "line", x1: 0, y1: 10, x2: 95, y2: 10, colour: "#f67319" },
+            { type: "text", x: 48, y: 20, font: "5x8", colour: "#ffffff", align: "center", value: "{{ message }}" },
+            { type: "text", x: 48, y: 38, font: "4x6", colour: "#21e3fd", align: "center", value: "{{ date }}" }
+        ],
+        api: [
+            { type: "text", x: 2, y: 2, font: "4x6", colour: "#06ea31", value: "LIVE STATUS" },
+            { type: "line", x1: 0, y1: 9, x2: 95, y2: 9, colour: "#333333" },
+            { type: "text", x: 48, y: 18, font: "10x20", colour: "#f67319", align: "center", value: "{{ temp }}" },
+            { type: "text", x: 48, y: 40, font: "4x6", colour: "#21e3fd", align: "center", value: "Updated {{ time }}" }
+        ],
+        qr: [
+            { type: "qr", x: 2, y: 2, size: 44, value: "https://dash.rubenp.com" },
+            { type: "text", x: 50, y: 10, font: "4x6", colour: "#06ea31", value: "SCAN ME" },
+            { type: "text", x: 50, y: 22, font: "4x6", colour: "#ffffff", value: "{{ message }}" }
+        ]
+    };
+
+    function substitute(str, vars) {
+        return String(str ?? '').replace(/\{\{\s*([\w.-]+)\s*\}\}/g, (_, key) => {
+            return Object.prototype.hasOwnProperty.call(vars, key) ? String(vars[key]) : '';
+        });
+    }
+
+    function drawBitmapText(text, x, y, colour, align) {
+        const glyphs = fontData ? fontData.glyphs : null;
+        const measure = s => glyphs
+            ? [...s].reduce((sum, ch) => sum + ((glyphs[ch] || { w: 4 }).w), 0)
+            : s.length * 4;
+
+        let curX = x;
+        if (align === 'center') curX = Math.floor(x - measure(text) / 2);
+        else if (align === 'right') curX = Math.floor(x - measure(text));
+
+        ctx.fillStyle = colour || '#ffffff';
+        if (!glyphs) {
+            ctx.font = '6px monospace';
+            ctx.textBaseline = 'top';
+            ctx.fillText(text, curX, y);
+            return;
+        }
+        for (const ch of text) {
+            const g = glyphs[ch] || glyphs['?'];
+            if (g) {
+                for (let r = 0; r < g.r.length; r++) {
+                    for (let c = 0; c < 4; c++) {
+                        if ((g.r[r] >> (3 - c)) & 1) {
+                            ctx.fillRect(curX + c, y + r, 1, 1);
+                        }
+                    }
+                }
+                curX += g.w;
+            } else {
+                curX += 4;
+            }
+        }
+    }
+
+    function renderPreview() {
+        ctx.fillStyle = '#000000';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        let layout = [];
+        let vars = {};
+        try {
+            layout = JSON.parse(layoutEl.value || '[]');
+            if (!Array.isArray(layout)) throw new Error('Layout must be a JSON array');
+            vars = JSON.parse(sampleEl.value || '{}');
+            errEl.textContent = '';
+        } catch (err) {
+            errEl.textContent = `JSON error: ${err.message}`;
+            return;
+        }
+
+        for (const el of layout) {
+            const type = el.type;
+            if (type === 'rect') {
+                if (el.fill) {
+                    ctx.fillStyle = el.fill;
+                    ctx.fillRect(el.x || 0, el.y || 0, el.w || 1, el.h || 1);
+                }
+                if (el.outline) {
+                    ctx.strokeStyle = el.outline;
+                    ctx.strokeRect((el.x || 0) + 0.5, (el.y || 0) + 0.5, (el.w || 1) - 1, (el.h || 1) - 1);
+                }
+            } else if (type === 'line') {
+                ctx.strokeStyle = el.colour || '#ffffff';
+                ctx.lineWidth = el.width || 1;
+                ctx.beginPath();
+                ctx.moveTo((el.x1 || 0) + 0.5, (el.y1 || 0) + 0.5);
+                ctx.lineTo((el.x2 || 0) + 0.5, (el.y2 || 0) + 0.5);
+                ctx.stroke();
+            } else if (type === 'text') {
+                const txt = substitute(el.value, vars);
+                drawBitmapText(txt, el.x || 0, el.y || 0, el.colour || '#ffffff', el.align || 'left');
+            } else if (type === 'qr') {
+                const s = el.size || 32;
+                ctx.fillStyle = '#ffffff';
+                ctx.fillRect(el.x || 0, el.y || 0, s, s);
+                ctx.fillStyle = '#000000';
+                ctx.fillRect((el.x || 0) + 2, (el.y || 0) + 2, s - 4, s - 4);
+                drawBitmapText('QR', (el.x || 0) + Math.floor(s / 2), (el.y || 0) + Math.floor(s / 2) - 3, '#ffffff', 'center');
+            }
+        }
+    }
+
+    document.querySelectorAll('.preset-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const preset = PRESETS[btn.dataset.preset];
+            if (preset) {
+                layoutEl.value = JSON.stringify(preset, null, 2);
+                renderPreview();
+            }
+        });
+    });
+
+    layoutEl.addEventListener('input', renderPreview);
+    sampleEl.addEventListener('input', renderPreview);
+    renderPreview();
+</script>
+{% endblock %}

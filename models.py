@@ -38,3 +38,27 @@ class Message(db.Model):
     message = db.Column(db.Text)
     user = db.relationship('User', backref='user_message')
     device = db.relationship('Device', backref='user_message')
+
+
+class PageDefinition(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    slug = db.Column(db.String(64), unique=True, nullable=False)
+    label = db.Column(db.String(64), nullable=False)
+    sizes = db.Column(db.JSON, nullable=False, default=lambda: ["large"])
+    refresh_seconds = db.Column(db.Integer, nullable=False, default=60)
+    version = db.Column(db.Integer, nullable=False, default=1)
+    data_source = db.Column(db.JSON, nullable=True)
+    layout = db.Column(db.JSON, nullable=False, default=list)
+    enabled = db.Column(db.Boolean, nullable=False, default=True)
+
+    def to_manifest_dict(self):
+        return {
+            "slug": self.slug,
+            "id": self.slug,
+            "label": self.label,
+            "sizes": self.sizes or ["large"],
+            "refresh_seconds": self.refresh_seconds or 60,
+            "version": self.version or 1,
+            "data_source": self.data_source,
+            "layout": self.layout or [],
+        }

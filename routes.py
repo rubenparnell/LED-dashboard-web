@@ -5,15 +5,22 @@ import hmac
 import requests
 import json
 import os
+import re
 import secrets
 import time
 import paho.mqtt.publish as publish
 import ssl
 import random
-from models import User, Device, UserDeviceLink, Message
+from models import User, Device, UserDeviceLink, Message, PageDefinition
 from models import db
 from incoming_mqtt_handler import start_website_mqtt_listener, shared_state, publish_message
-from pages import build_ordered_page_list, get_default_page_ids, sanitize_pages
+from pages import (
+    BUILTIN_PAGE_IDS,
+    build_manifest,
+    build_ordered_page_list,
+    get_default_page_ids,
+    sanitize_pages,
+)
 
 main = Blueprint('main', __name__)
 start_website_mqtt_listener()
@@ -98,13 +105,14 @@ def convertStationCode(code):
     return stations.get(code, "Unknown")
 
 
-def _mqtt_publish(topic: str, payload: str) -> None:
+def _mqtt_publish(topic: str, payload: str, retain: bool = False) -> None:
     """Publish via the persistent MQTT client, falling back to publish.single if disconnected."""
-    if publish_message(topic, payload):
+    if publish_message(topic, payload, retain=retain):
         return
     publish.single(
         topic,
         payload,
+        retain=retain,
         hostname=MQTT_BROKER,
         port=MQTT_PORT,
         auth={
@@ -115,6 +123,24 @@ def _mqtt_publish(topic: str, payload: str) -> None:
             'tls_version': ssl.PROTOCOL_TLSv1_2
         }
     )
+
+
+def _get_custom_pages_manifest_dicts(enabled_only: bool = True) -> list[dict]:
+    query = PageDefinition.query
+    if enabled_only:
+        query = query.filter_by(enabled=True)
+    return [p.to_manifest_dict() for p in query.order_by(PageDefinition.id.asc()).all()]
+
+
+def _publish_pages_manifest() -> tuple[bool, dict]:
+    custom_pages = _get_custom_pages_manifest_dicts(enabled_only=True)
+    manifest = build_manifest(custom_pages)
+    try:
+        _mqtt_publish("pages/manifest", json.dumps(manifest), retain=True)
+        return True, manifest
+    except Exception as exc:
+        print(f"Failed to publish pages/manifest: {exc}")
+        return False, manifest
 
 
 def get_contrast_background(hex_colour):
@@ -495,7 +521,8 @@ def update_settings():
         device.name = board_name
         db.session.commit()
 
-        selected_pages = sanitize_pages(request.form.getlist('pages'), size)
+        custom_pages = _get_custom_pages_manifest_dicts(enabled_only=True)
+        selected_pages = sanitize_pages(request.form.getlist('pages'), size, custom_pages)
 
         if size == "large":
             station1 = request.form['station1']
@@ -577,11 +604,13 @@ def update_settings():
 
     devices = db.session.query(UserDeviceLink).filter_by(user_id=current_user.id).all()
 
+    custom_pages = _get_custom_pages_manifest_dicts(enabled_only=True)
+
     for device in devices:
         board_id = device.device.board_id
         settings = load_settings(board_id)
 
-        ordered_pages = build_ordered_page_list(settings.get("pages"), device.device.size)
+        ordered_pages = build_ordered_page_list(settings.get("pages"), device.device.size, custom_pages)
 
         if device.device.size == "large":
             # Convert station codes to names for pre-filled form values
@@ -724,6 +753,172 @@ def admin():
         })
 
     return render_template('admin.html', board_rows=board_rows)
+
+
+@main.route('/api/pages/manifest', methods=['GET'])
+def api_pages_manifest():
+    custom_pages = _get_custom_pages_manifest_dicts(enabled_only=True)
+    return jsonify(build_manifest(custom_pages)), 200
+
+
+@main.route('/admin/pages', methods=['GET'])
+@admin_required
+def admin_pages():
+    pages = PageDefinition.query.order_by(PageDefinition.id.asc()).all()
+    return render_template('admin_pages.html', pages=pages)
+
+
+def _parse_page_form(existing: PageDefinition | None = None):
+    slug = (request.form.get('slug') or '').strip().lower()
+    label = (request.form.get('label') or '').strip()
+    sizes = [s for s in request.form.getlist('sizes') if s in ('large', 'small')] or ['large']
+    enabled = request.form.get('enabled') == 'on'
+
+    try:
+        refresh_seconds = max(5, min(86400, int(request.form.get('refresh_seconds', 60))))
+    except (TypeError, ValueError):
+        refresh_seconds = 60
+
+    if not slug or not re.fullmatch(r'[a-z0-9_-]{2,64}', slug):
+        return None, 'Slug must be 2–64 characters using lowercase letters, numbers, hyphens, or underscores.'
+    if slug in BUILTIN_PAGE_IDS:
+        return None, f'Slug "{slug}" conflicts with a built-in page.'
+    if not label or len(label) > 64:
+        return None, 'Label is required and must be 64 characters or fewer.'
+
+    conflict = PageDefinition.query.filter_by(slug=slug).first()
+    if conflict and (existing is None or conflict.id != existing.id):
+        return None, f'A custom page with slug "{slug}" already exists.'
+
+    try:
+        layout = json.loads(request.form.get('layout_json') or '[]')
+        if not isinstance(layout, list):
+            return None, 'Layout JSON must be a list of drawing elements.'
+    except Exception as exc:
+        return None, f'Invalid Layout JSON: {exc}'
+
+    raw_ds = (request.form.get('data_source_json') or '').strip()
+    data_source = None
+    if raw_ds:
+        try:
+            data_source = json.loads(raw_ds)
+            if not isinstance(data_source, dict):
+                return None, 'Data Source JSON must be an object (or left blank).'
+        except Exception as exc:
+            return None, f'Invalid Data Source JSON: {exc}'
+
+    return {
+        "slug": slug,
+        "label": label,
+        "sizes": sizes,
+        "refresh_seconds": refresh_seconds,
+        "layout": layout,
+        "data_source": data_source,
+        "enabled": enabled,
+    }, None
+
+
+@main.route('/admin/pages/new', methods=['GET', 'POST'])
+@admin_required
+def admin_new_page():
+    default_layout = [
+        {"type": "rect", "x": 0, "y": 0, "w": 96, "h": 9, "fill": "#1f2937"},
+        {"type": "text", "x": 2, "y": 2, "font": "4x6", "colour": "#06ea31", "value": "CUSTOM PAGE"},
+        {"type": "line", "x1": 0, "y1": 10, "x2": 95, "y2": 10, "colour": "#f67319"},
+        {"type": "text", "x": 2, "y": 18, "font": "5x8", "colour": "#ffffff", "value": "{{ message }}"},
+        {"type": "text", "x": 2, "y": 38, "font": "4x6", "colour": "#21e3fd", "value": "{{ time }}"},
+    ]
+    if request.method == 'POST':
+        parsed, error = _parse_page_form()
+        if error:
+            flash(error, 'danger')
+            return render_template(
+                'admin_page_editor.html',
+                page=None,
+                form_data=request.form,
+                default_layout_json=request.form.get('layout_json', json.dumps(default_layout, indent=2)),
+            )
+
+        page = PageDefinition(**parsed, version=1)
+        db.session.add(page)
+        db.session.commit()
+
+        published, _ = _publish_pages_manifest()
+        if published:
+            flash(f'Custom page "{page.label}" created and broadcast to all boards!', 'success')
+        else:
+            flash(f'Custom page "{page.label}" saved, but MQTT broadcast failed (use Re-publish once online).', 'warning')
+        return redirect(url_for('main.admin_pages'))
+
+    return render_template(
+        'admin_page_editor.html',
+        page=None,
+        form_data={},
+        default_layout_json=json.dumps(default_layout, indent=2),
+    )
+
+
+@main.route('/admin/pages/<int:page_id>/edit', methods=['GET', 'POST'])
+@admin_required
+def admin_edit_page(page_id):
+    page = PageDefinition.query.get_or_404(page_id)
+    if request.method == 'POST':
+        parsed, error = _parse_page_form(existing=page)
+        if error:
+            flash(error, 'danger')
+            return render_template(
+                'admin_page_editor.html',
+                page=page,
+                form_data=request.form,
+                default_layout_json=request.form.get('layout_json', json.dumps(page.layout, indent=2)),
+            )
+
+        page.slug = parsed["slug"]
+        page.label = parsed["label"]
+        page.sizes = parsed["sizes"]
+        page.refresh_seconds = parsed["refresh_seconds"]
+        page.layout = parsed["layout"]
+        page.data_source = parsed["data_source"]
+        page.enabled = parsed["enabled"]
+        page.version = (page.version or 0) + 1
+        db.session.commit()
+
+        published, _ = _publish_pages_manifest()
+        if published:
+            flash(f'Page "{page.label}" updated (v{page.version}) and broadcast to all boards!', 'success')
+        else:
+            flash(f'Page "{page.label}" saved (v{page.version}), but MQTT broadcast failed.', 'warning')
+        return redirect(url_for('main.admin_pages'))
+
+    return render_template(
+        'admin_page_editor.html',
+        page=page,
+        form_data={},
+        default_layout_json=json.dumps(page.layout or [], indent=2),
+    )
+
+
+@main.route('/admin/pages/<int:page_id>/delete', methods=['POST'])
+@admin_required
+def admin_delete_page(page_id):
+    page = PageDefinition.query.get_or_404(page_id)
+    label = page.label
+    db.session.delete(page)
+    db.session.commit()
+    _publish_pages_manifest()
+    flash(f'Page "{label}" deleted and manifest updated.', 'success')
+    return redirect(url_for('main.admin_pages'))
+
+
+@main.route('/admin/pages/publish', methods=['POST'])
+@admin_required
+def admin_publish_pages():
+    published, manifest = _publish_pages_manifest()
+    if published:
+        flash(f'Published manifest ({len(manifest["pages"])} custom page(s)) to all boards.', 'success')
+    else:
+        flash('Failed to publish manifest over MQTT.', 'danger')
+    return redirect(url_for('main.admin_pages'))
 
 
 @main.route('/admin/boards/<int:device_id>/delete', methods=['POST'])

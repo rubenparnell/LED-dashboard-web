@@ -123,12 +123,12 @@ def on_message(client, userdata, msg):
             shared_state.set_frame(board_id, raw, time.time())
 
 
-def publish_message(topic: str, payload, qos: int = 0) -> bool:
+def publish_message(topic: str, payload, qos: int = 0, retain: bool = False) -> bool:
     """Publish using the already-open persistent MQTT connection (no new TLS handshake)."""
     if _mqtt_client is None or not _mqtt_connected.is_set():
         return False
     try:
-        info = _mqtt_client.publish(topic, payload, qos=qos)
+        info = _mqtt_client.publish(topic, payload, qos=qos, retain=retain)
         return info.rc == mqtt.MQTT_ERR_SUCCESS
     except Exception as exc:
         print(f"MQTT publish failed on {topic}: {exc}")
