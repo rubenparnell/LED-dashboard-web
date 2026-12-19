@@ -12,13 +12,25 @@
 <body>
     <!-- Main Navbar -->
     <nav class="navbar navbar-expand-lg navbar-dark bg-dark">
-        <div class="container-fluid">
+        <div class="container">
             <a class="navbar-brand" href="{{ url_for('main.home') }}">LED Dashboard</a>
             <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarContent"
                 aria-controls="navbarContent" aria-expanded="false" aria-label="Toggle navigation">
                 <span class="navbar-toggler-icon"></span>
             </button>
             <div class="collapse navbar-collapse" id="navbarContent">
+                {% if current_user.is_authenticated %}
+                <ul class="navbar-nav me-auto">
+                    <li class="nav-item">
+                        <a class="nav-link {% if request.endpoint in ('main.home', 'main.board_detail') %}active{% endif %}" href="{{ url_for('main.home') }}">My Boards</a>
+                    </li>
+                    {% if is_admin %}
+                    <li class="nav-item">
+                        <a class="nav-link {% if request.endpoint and request.endpoint.startswith('main.admin') %}active{% endif %}" href="{{ url_for('main.admin') }}">Admin</a>
+                    </li>
+                    {% endif %}
+                </ul>
+                {% endif %}
                 <ul class="navbar-nav ms-auto">
                     {% if current_user.is_authenticated %}
                     <li class="nav-item d-flex align-items-center pe-2">
@@ -39,29 +51,6 @@
             </div>
         </div>
     </nav>
-
-    {% if current_user.is_authenticated %}
-    <!-- Secondary Nav Tabs -->
-    <ul class="nav nav-tabs bg-light px-3">
-        <li class="nav-item">
-            <a class="nav-link {% if request.endpoint == 'main.home' %}active{% endif %}" href="{{ url_for('main.home') }}">Home</a>
-        </li>
-        <li class="nav-item">
-            <a class="nav-link {% if request.endpoint == 'main.messages' %}active{% endif %}" href="{{ url_for('main.messages') }}">Messages</a>
-        </li>
-        <li class="nav-item">
-            <a class="nav-link {% if request.endpoint == 'main.update_settings' %}active{% endif %}" href="{{ url_for('main.update_settings') }}">Settings</a>
-        </li>
-        <li class="nav-item">
-            <a class="nav-link {% if request.endpoint == 'main.link_device' %}active{% endif %}" href="{{ url_for('main.link_device') }}">Link a Board</a>
-        </li>
-        {% if is_admin %}
-        <li class="nav-item">
-            <a class="nav-link {% if request.endpoint == 'main.admin' %}active{% endif %}" href="{{ url_for('main.admin') }}">Admin</a>
-        </li>
-        {% endif %}
-    </ul>
-    {% endif %}
 
     <div class="container py-4">
         {% with messages = get_flashed_messages(with_categories=true) %}

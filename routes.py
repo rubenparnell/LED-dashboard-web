@@ -253,6 +253,177 @@ def home():
         return render_template('home.html')
 
 
+@main.route('/board/<board_id>')
+@login_required
+def board_detail(board_id):
+    device = Device.query.filter_by(board_id=board_id).first_or_404()
+    link = UserDeviceLink.query.filter_by(user_id=current_user.id, device_id=device.id).first()
+    if not link and not is_admin_user(current_user):
+        abort(403)
+
+    catalog = _get_custom_pages_manifest_dicts(enabled_only=True)
+    raw_settings = load_settings(board_id) or {}
+    ordered_pages = build_ordered_page_list(raw_settings.get("pages"), device.size, catalog)
+    enabled_pages = [p for p in ordered_pages if p["enabled"]]
+
+    # Normalize forecast hours to 4 integer slots
+    raw_hours = raw_settings.get("forecast_hours", [9, 12, 15, 18])
+    if isinstance(raw_hours, str):
+        raw_hours = raw_hours.split(",")
+    forecast_hours_list = []
+    for h in raw_hours:
+        s = str(h).strip()
+        if s.isdigit() and 0 <= int(s) <= 23:
+            forecast_hours_list.append(int(s))
+    default_slots = [9, 12, 15, 18]
+    while len(forecast_hours_list) < 4:
+        forecast_hours_list.append(default_slots[len(forecast_hours_list)])
+    forecast_hours_list = forecast_hours_list[:4]
+
+    try:
+        lat_val = float(raw_settings.get("lat", 0.0))
+    except (TypeError, ValueError):
+        lat_val = 0.0
+    try:
+        lon_val = float(raw_settings.get("lon", 0.0))
+    except (TypeError, ValueError):
+        lon_val = 0.0
+
+    # Inspect each page blueprint so contextual settings match what the page actually displays
+    page_capabilities = {}
+    for p in catalog:
+        slug = p["slug"]
+        widgets = {
+            el.get("widget")
+            for el in (p.get("layout") or [])
+            if isinstance(el, dict) and el.get("type") == "widget"
+        }
+        page_capabilities[slug] = {
+            "label": p.get("label", slug),
+            "has_metro": ("metro_platform" in widgets) or slug == "metro",
+            "has_weather_map": bool({"weather_columns", "weather_graph"} & widgets) or slug in ("weather", "weather_graph"),
+            "has_weather_hours": ("weather_columns" in widgets) or slug == "weather",
+            "has_messages": ("messages_board" in widgets) or slug == "messages",
+            "screen_off": bool(p.get("screen_off", False)) or slug == "off",
+        }
+
+    frame_info = shared_state.get_frame(board_id)
+    current_mode = shared_state.get_mode(board_id) or (enabled_pages[0]["id"] if enabled_pages else "clock")
+
+    view_settings = {
+        "board_name": device.name or "",
+        "station": raw_settings.get("station", "TYN"),
+        "station1": raw_settings.get("station1", "TYN"),
+        "platform1": raw_settings.get("platform1", "1"),
+        "station2": raw_settings.get("station2", "TYN"),
+        "platform2": raw_settings.get("platform2", "2"),
+        "lat": lat_val,
+        "lon": lon_val,
+        "forecast_hours": forecast_hours_list,
+    }
+
+    return render_template(
+        "board_detail.html",
+        device=device,
+        settings=view_settings,
+        ordered_pages=ordered_pages,
+        enabled_pages=enabled_pages,
+        page_capabilities=page_capabilities,
+        stations=stations,
+        board_messages=_serialize_board_messages(board_id, current_user.id),
+        current_mode=current_mode,
+        has_frame=frame_info is not None,
+    )
+
+
+@main.route('/api/board/<board_id>/settings', methods=['POST'])
+@login_required
+def api_update_board_settings(board_id):
+    device = Device.query.filter_by(board_id=board_id).first_or_404()
+    link = UserDeviceLink.query.filter_by(user_id=current_user.id, device_id=device.id).first()
+    if not link and not is_admin_user(current_user):
+        return jsonify({"error": "Forbidden"}), 403
+
+    data = request.get_json(silent=True) or {}
+    current_settings = dict(load_settings(board_id) or {})
+    if device.settings and "message_order" in device.settings:
+        current_settings["message_order"] = device.settings["message_order"]
+
+    if "board_name" in data:
+        new_name = (str(data.get("board_name") or "").strip())[:128]
+        device.name = new_name or None
+        current_settings["board_name"] = device.name
+
+    for key in ("station", "station1", "platform1", "station2", "platform2"):
+        if key in data and data[key] is not None:
+            current_settings[key] = str(data[key]).strip()
+
+    if "lat" in data and "lon" in data:
+        try:
+            current_settings["lat"] = round(float(data["lat"]), 6)
+            current_settings["lon"] = round(float(data["lon"]), 6)
+        except (TypeError, ValueError):
+            return jsonify({"error": "Invalid coordinates."}), 400
+
+    if "forecast_hours" in data:
+        raw_hours = data["forecast_hours"]
+        if isinstance(raw_hours, list):
+            parsed = []
+            for h in raw_hours:
+                s = str(h).strip()
+                if s.isdigit() and 0 <= int(s) <= 23:
+                    val = int(s)
+                    if val not in parsed:
+                        parsed.append(val)
+            if len(parsed) != 4:
+                return jsonify({"error": "Choose 4 different forecast hours."}), 400
+            current_settings["forecast_hours"] = sorted(parsed)
+
+    catalog = _get_custom_pages_manifest_dicts(enabled_only=True)
+    if "pages" in data:
+        raw_pages = data.get("pages") or []
+        if not isinstance(raw_pages, list) or len(raw_pages) == 0:
+            return jsonify({"error": "Select at least one enabled page."}), 400
+        current_settings["pages"] = sanitize_pages(raw_pages, device.size, catalog)
+
+    device.settings = current_settings
+    db.session.commit()
+
+    # Broadcast updated settings & re-render current board scene immediately
+    mqtt_settings = {k: v for k, v in current_settings.items() if k != "message_order"}
+    try:
+        _mqtt_publish(f"boards/{board_id}/settings", json.dumps(mqtt_settings))
+    except Exception as exc:
+        print(f"MQTT settings publish failed for {board_id}: {exc}")
+
+    push_scene_async(board_id)
+
+    ordered_pages = build_ordered_page_list(current_settings.get("pages"), device.size, catalog)
+    return jsonify({
+        "ok": True,
+        "board_name": device.name or "",
+        "enabled_pages": [p for p in ordered_pages if p["enabled"]],
+    }), 200
+
+
+@main.route('/api/user/colour', methods=['POST'])
+@login_required
+def api_update_user_colour():
+    data = request.get_json(silent=True) or {}
+    colour = str(data.get("colour") or "").strip()
+    if not re.fullmatch(r"#[0-9a-fA-F]{6}", colour):
+        return jsonify({"error": "Invalid hex colour."}), 400
+
+    current_user.colour = colour
+    db.session.commit()
+
+    user_links = UserDeviceLink.query.filter_by(user_id=current_user.id).all()
+    for ul in user_links:
+        push_scene_async(ul.device.board_id)
+
+    return jsonify({"ok": True, "colour": colour}), 200
+
+
 @main.route('/register', methods=['GET', 'POST'])
 def register():
     if request.method == 'POST':
@@ -304,48 +475,10 @@ def logout():
 @main.route('/messages', methods=["GET", "POST"])
 @login_required
 def messages():
-    if request.method == "POST":
-        form_name = request.form.get("form_name")
-
-        if form_name == "colour_form":
-            userColour = request.form.get("userColour")
-            current_user.colour = userColour
-            db.session.commit()
-
-            # get user board links and re-push updated coloured scenes
-            userBoards = UserDeviceLink.query.filter_by(user_id=current_user.id).all()
-            for board in userBoards:
-                push_scene_async(board.device.board_id)
-
-            flash("Colour Updated.", "success")
-
-        elif form_name == "message_form":
-            board_id = request.form.get("board_id")
-            message = (request.form.get("message") or "").strip()
-            if message:
-                msg = Message(user_id=current_user.id, board_id=board_id, message=message)
-                db.session.add(msg)
-                db.session.commit()
-                push_scene_async(board_id)
-
-                flash("Message added.", "success")
-
-        return redirect(url_for("main.messages"))
-
-    # Get all device links for current user
-    links = UserDeviceLink.query.filter_by(user_id=current_user.id).all()
-    devices = [link.device for link in links]
-
-    # Get messages for each linked device in exact board display order
-    messages_json_by_board = {}
-    for device in devices:
-        messages_json_by_board[device.board_id] = _serialize_board_messages(device.board_id, current_user.id)
-
-    return render_template(
-        "messages.html",
-        messages_json_by_board=messages_json_by_board,
-        devices=devices,
-    )
+    first_link = UserDeviceLink.query.filter_by(user_id=current_user.id).first()
+    if first_link:
+        return redirect(url_for("main.board_detail", board_id=first_link.device.board_id))
+    return redirect(url_for("main.home"))
 
 
 @main.route("/api/messages", methods=["POST"])
@@ -489,26 +622,25 @@ def get_messages(board_id):
 @login_required
 def link_device():
     if request.method == 'POST':
-        board_id = request.form.get('board_id')
-
+        board_id = (request.form.get('board_id') or '').strip()
         device = Device.query.filter_by(board_id=board_id).first()
 
         if not device:
-            flash('Device not found.', 'danger')
-        else:
-            currentDevices = UserDeviceLink.query.filter_by(user_id=current_user.id, device_id=device.id).all()
+            flash('Board not found. Check the Board ID and try again.', 'danger')
+            return redirect(url_for('main.home'))
 
-            if len(currentDevices) > 0:
-                flash('You have already linked that board to your account!', 'danger')
-                return redirect(url_for('main.link_device'))
-            
-            new_link = UserDeviceLink(user_id=current_user.id, device_id=device.id)
-            db.session.add(new_link)
-            db.session.commit()
-            flash('Device linked successfully.', 'success')
-            return redirect(url_for('main.link_device'))
+        existing = UserDeviceLink.query.filter_by(user_id=current_user.id, device_id=device.id).first()
+        if existing:
+            flash('That board is already linked to your account.', 'info')
+            return redirect(url_for('main.board_detail', board_id=device.board_id))
 
-    return render_template('link_device.html')
+        new_link = UserDeviceLink(user_id=current_user.id, device_id=device.id)
+        db.session.add(new_link)
+        db.session.commit()
+        flash('Board linked successfully!', 'success')
+        return redirect(url_for('main.board_detail', board_id=device.board_id))
+
+    return redirect(url_for('main.home'))
 
 
 @main.route('/addBoard/<board_id>')
@@ -527,12 +659,12 @@ def process_device_link():
     board_id = session.pop('pending_board_id', None)
     if not board_id:
         flash('No pending device to link.', 'warning')
-        return redirect(url_for('main.link_device'))
+        return redirect(url_for('main.home'))
 
     device = Device.query.filter_by(board_id=board_id).first()
     if not device:
         flash('Device not found.', 'danger')
-        return redirect(url_for('main.link_device'))
+        return redirect(url_for('main.home'))
 
     existing_link = UserDeviceLink.query.filter_by(user_id=current_user.id, device_id=device.id).first()
     if existing_link:
@@ -543,163 +675,16 @@ def process_device_link():
         db.session.commit()
         flash('Device linked successfully!', 'success')
 
-    return redirect(url_for('main.home'))
+    return redirect(url_for('main.board_detail', board_id=device.board_id))
 
 
 @main.route('/update_settings', methods=['GET', 'POST'])
+@login_required
 def update_settings():
-    if request.method == 'POST':
-        board_id = request.form.get('board_id')
-        device = db.session.query(Device).filter_by(board_id=board_id).first()
-        size = request.form.get('size')
-        board_name = request.form.get('board_name')
-        device.name = board_name
-        db.session.commit()
-
-        custom_pages = _get_custom_pages_manifest_dicts(enabled_only=True)
-        selected_pages = sanitize_pages(request.form.getlist('pages'), size, custom_pages)
-
-        if size == "large":
-            station1 = request.form['station1']
-            platform1 = request.form['platform1']
-            station2 = request.form['station2']
-            platform2 = request.form['platform2']
-            try:
-                lat = round(float(request.form.get('lat', 0)), 6)
-            except (TypeError, ValueError):
-                lat = 0.0
-            try:
-                lon = round(float(request.form.get('lon', 0)), 6)
-            except (TypeError, ValueError):
-                lon = 0.0
-
-            raw_hours = request.form.getlist('forecast_hours')
-            if len(raw_hours) == 1 and ',' in raw_hours[0]:
-                raw_hours = raw_hours[0].split(',')
-            parsed_hours = []
-            for h in raw_hours:
-                s = str(h).strip()
-                if s.isdigit():
-                    hour_val = int(s)
-                    if 0 <= hour_val <= 23 and hour_val not in parsed_hours:
-                        parsed_hours.append(hour_val)
-            forecast_hours = sorted(parsed_hours) if parsed_hours else [9, 12, 15, 18]
-
-            settings = {
-                "station1": station1,
-                "platform1": platform1,
-                "station2": station2,
-                "platform2": platform2,
-                "lat": lat,
-                "lon": lon,
-                "forecast_hours": forecast_hours,
-                "pages": selected_pages,
-                "board_name": device.name
-            }
-
-        elif size == "small":
-            station = request.form['station']
-
-            settings = {
-                "station": station,
-                "pages": selected_pages,
-                "board_name": device.name
-            }
-
-        device.settings = settings
-        db.session.commit()
-
-        topic = f"boards/{board_id}/settings"
-        payload = json.dumps(settings)
-
-        try:
-            _mqtt_publish(topic, payload)
-            push_scene_async(board_id)
-
-            flash('Settings sent successfully!', 'success')
-        except Exception as e:
-            flash('Settings saved, but failed to send to board over MQTT.', 'warning')
-
-        return redirect('/update_settings')
-    
-    # Get Request:
-    boardSettings = {}
-    boards = {}
-
-    devices = db.session.query(UserDeviceLink).filter_by(user_id=current_user.id).all()
-
-    custom_pages = _get_custom_pages_manifest_dicts(enabled_only=True)
-
-    for device in devices:
-        board_id = device.device.board_id
-        settings = load_settings(board_id)
-
-        ordered_pages = build_ordered_page_list(settings.get("pages"), device.device.size, custom_pages)
-
-        if device.device.size == "large":
-            # Convert station codes to names for pre-filled form values
-            station1_name = convertStationCode(settings["station1"])
-            station2_name = convertStationCode(settings["station2"])
-
-            # Normalize forecast hours to 4 integer slots for the dropdown selectors
-            raw_hours = settings.get("forecast_hours", [9, 12, 15, 18])
-            if isinstance(raw_hours, str):
-                raw_hours = raw_hours.split(",")
-            forecast_hours_list = []
-            for h in raw_hours:
-                s = str(h).strip()
-                if s.isdigit():
-                    val = int(s)
-                    if 0 <= val <= 23:
-                        forecast_hours_list.append(val)
-            default_slots = [9, 12, 15, 18]
-            while len(forecast_hours_list) < 4:
-                fallback = default_slots[len(forecast_hours_list)]
-                forecast_hours_list.append(fallback)
-            forecast_hours_list = forecast_hours_list[:4]
-
-            try:
-                lat_val = float(settings.get("lat", 0.0))
-            except (TypeError, ValueError):
-                lat_val = 0.0
-            try:
-                lon_val = float(settings.get("lon", 0.0))
-            except (TypeError, ValueError):
-                lon_val = 0.0
-
-            boardSettings[board_id] = {
-                "station1": station1_name,
-                "station1_code": settings["station1"],
-                "platform1": settings["platform1"],
-                "station2": station2_name,
-                "station2_code": settings["station2"],
-                "platform2": settings["platform2"],
-                "lat": lat_val,
-                "lon": lon_val,
-                "forecast_hours": forecast_hours_list,
-                "pages": ordered_pages,
-                "board_name": device.device.name
-            }
-
-        elif device.device.size == "small":
-            # Convert station codes to names for pre-filled form values
-            station_name = convertStationCode(settings["station"])
-
-            boardSettings[board_id] = {
-                "station": station_name,
-                "station_code": settings["station"],
-                "pages": ordered_pages,
-                "board_name": device.device.name
-            }
-
-        boards[board_id] = device.device
-
-    return render_template(
-        'update_settings.html',
-        stations=stations,
-        boardSettings=boardSettings,
-        boards=boards,
-        )
+    first_link = UserDeviceLink.query.filter_by(user_id=current_user.id).first()
+    if first_link:
+        return redirect(url_for('main.board_detail', board_id=first_link.device.board_id))
+    return redirect(url_for('main.home'))
 
 
 @main.route('/admin', methods=['GET', 'POST'])

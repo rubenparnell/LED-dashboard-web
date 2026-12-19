@@ -1,17 +1,26 @@
 {% extends "base.html" %}
 
-{% block title %}Dashboard{% endblock %}
+{% block title %}My Boards{% endblock %}
 
 {% block head %}
 <style>
+    .board-overview-card {
+        text-decoration: none;
+        color: inherit;
+        transition: transform 0.12s ease, box-shadow 0.12s ease;
+        display: block;
+    }
+    .board-overview-card:hover {
+        transform: translateY(-2px);
+        box-shadow: 0 8px 20px rgba(0, 0, 0, 0.14) !important;
+        color: inherit;
+    }
     .led-bezel {
         background: #0d0d0d;
         border: 6px solid #222;
         border-radius: 10px;
         padding: 10px;
-        box-shadow: inset 0 0 12px rgba(0, 0, 0, 0.9), 0 4px 12px rgba(0, 0, 0, 0.25);
-        position: relative;
-        overflow: hidden;
+        box-shadow: inset 0 0 12px rgba(0, 0, 0, 0.9);
     }
     .led-screen {
         width: 100%;
@@ -41,22 +50,6 @@
             linear-gradient(to bottom, rgba(0, 0, 0, 0.22) 1px, transparent 1px);
         background-size: calc(100% / 96) calc(100% / 48);
     }
-    .physical-btn {
-        background: #f67319;
-        border: 2px solid #c9580c;
-        color: #111;
-        font-weight: 600;
-        box-shadow: 0 4px 0 #9f4408;
-        transition: transform 0.06s ease, box-shadow 0.06s ease;
-    }
-    .physical-btn:hover {
-        background: #ff842f;
-        color: #111;
-    }
-    .physical-btn:active {
-        transform: translateY(3px);
-        box-shadow: 0 1px 0 #9f4408;
-    }
     .status-dot {
         display: inline-block;
         width: 9px;
@@ -70,21 +63,38 @@
 {% endblock %}
 
 {% block content %}
-    <h1 class="mb-4">Dashboard</h1>
+    <div class="d-flex justify-content-between align-items-center flex-wrap gap-3 mb-4">
+        <h1 class="mb-0">My Boards</h1>
+        <form method="POST" action="{{ url_for('main.link_device') }}" class="d-flex gap-2">
+            <input
+                type="text"
+                name="board_id"
+                class="form-control"
+                placeholder="Enter Board ID to link..."
+                maxlength="64"
+                required
+                style="min-width: 220px;"
+            >
+            <button type="submit" class="btn btn-primary flex-shrink-0">+ Add Board</button>
+        </form>
+    </div>
 
     {% if devices | length == 0 %}
-        <div class="alert alert-info">
-            You have no boards linked to your account yet. <a href="{{ url_for('main.link_device') }}">Link a board</a> to get started.
+        <div class="card shadow-sm">
+            <div class="card-body text-center py-5">
+                <h4 class="mb-2">No boards linked yet</h4>
+                <p class="text-muted mb-0">Enter your Board ID above (or scan the QR code shown on your board's Link page) to add it to your account.</p>
+            </div>
         </div>
     {% else %}
         <div class="row g-4">
             {% for item in devices %}
             {% set board_id = item.device.board_id %}
-            <div class="col-12 col-lg-6">
-                <div class="card shadow-sm h-100 board-card" data-board-id="{{ board_id }}">
+            <div class="col-12 col-md-6">
+                <a href="{{ url_for('main.board_detail', board_id=board_id) }}" class="card shadow-sm h-100 board-overview-card board-card" data-board-id="{{ board_id }}">
                     <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
                         <div>
-                            <strong>{{ item.device.name ~ ' Board' if item.device.name else 'Board ' ~ board_id }}</strong>
+                            <strong>{{ item.device.name if item.device.name else 'Board ' ~ board_id }}</strong>
                             <code class="text-muted small ms-1">{{ board_id }}</code>
                         </div>
                         <div class="d-flex align-items-center gap-2">
@@ -97,7 +107,6 @@
                         </div>
                     </div>
                     <div class="card-body">
-                        <!-- Live LED Preview -->
                         <div class="led-bezel mb-3">
                             <div class="led-screen">
                                 <img
@@ -107,49 +116,17 @@
                                     src="{% if item.has_frame %}{{ url_for('main.api_get_board_frame', board_id=board_id) }}{% endif %}"
                                 >
                                 <div id="preview_empty_{{ board_id }}" class="text-secondary small text-center px-3 {% if item.has_frame %}d-none{% endif %}">
-                                    Waiting for live frame from board&hellip;
+                                    Waiting for live preview&hellip;
                                 </div>
                                 <div class="led-grid-overlay"></div>
                             </div>
                         </div>
-
-                        <!-- Physical Button Remote Controls -->
-                        <div class="d-flex gap-2 align-items-center mb-3">
-                            <button
-                                type="button"
-                                class="btn btn-outline-secondary board-cmd-btn"
-                                data-board-id="{{ board_id }}"
-                                data-action="prev"
-                                title="Previous page"
-                            >&larr; Prev</button>
-                            <button
-                                type="button"
-                                class="btn physical-btn flex-grow-1 board-cmd-btn"
-                                data-board-id="{{ board_id }}"
-                                data-action="next"
-                            >Press Button (Next Page) &rarr;</button>
+                        <div class="d-flex justify-content-between align-items-center small">
+                            <span class="text-muted">{{ item.pages | length }} page{{ '' if (item.pages | length) == 1 else 's' }} enabled</span>
+                            <span class="text-primary fw-semibold">Control &amp; Settings &rarr;</span>
                         </div>
-
-                        <!-- Quick Page Jump -->
-                        {% if item.pages %}
-                        <div>
-                            <div class="small text-muted mb-1">Jump to page:</div>
-                            <div class="d-flex flex-wrap gap-1" id="page_pills_{{ board_id }}">
-                                {% for page_id in item.pages %}
-                                <button
-                                    type="button"
-                                    class="btn btn-sm {% if item.mode == page_id %}btn-primary{% else %}btn-outline-secondary{% endif %} board-cmd-btn"
-                                    data-board-id="{{ board_id }}"
-                                    data-action="set_mode"
-                                    data-mode="{{ page_id }}"
-                                >{{ page_id.replace('_', ' ')|title }}</button>
-                                {% endfor %}
-                            </div>
-                        </div>
-                        {% endif %}
-                        <div class="small text-muted mt-2" id="cmd_feedback_{{ board_id }}"></div>
                     </div>
-                </div>
+                </a>
             </div>
             {% endfor %}
         </div>
@@ -160,56 +137,12 @@
 <script>
     const lastFrameTs = {};
 
-    async function sendBoardCommand(boardId, payload, buttonEl) {
-        const feedbackEl = document.getElementById(`cmd_feedback_${boardId}`);
-        if (buttonEl) buttonEl.disabled = true;
-
-        // Optimistic UI update when jumping directly to a mode
-        if (payload.action === 'set_mode' && payload.mode) {
-            updateActiveModeUI(boardId, payload.mode);
-        }
-
-        try {
-            const resp = await fetch(`/api/board/${encodeURIComponent(boardId)}/command`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(payload),
-            });
-            const data = await resp.json().catch(() => ({}));
-            if (resp.ok) {
-                if (feedbackEl) feedbackEl.textContent = 'Command sent.';
-            } else {
-                if (feedbackEl) feedbackEl.textContent = data.error || 'Failed to send command.';
-            }
-        } catch (err) {
-            if (feedbackEl) feedbackEl.textContent = 'Network error sending command.';
-        } finally {
-            if (buttonEl) buttonEl.disabled = false;
-        }
-    }
-
-    function updateActiveModeUI(boardId, mode) {
-        const badge = document.getElementById(`mode_badge_${boardId}`);
-        if (badge && mode) {
-            badge.textContent = mode;
-        }
-        const pills = document.querySelectorAll(`#page_pills_${CSS.escape(boardId)} button`);
-        pills.forEach(pill => {
-            if (pill.dataset.mode === mode) {
-                pill.classList.remove('btn-outline-secondary');
-                pill.classList.add('btn-primary');
-            } else {
-                pill.classList.remove('btn-primary');
-                pill.classList.add('btn-outline-secondary');
-            }
-        });
-    }
-
     function applyBoardSnapshot(status) {
         const boardId = status.board_id;
         if (!boardId) return;
 
-        updateActiveModeUI(boardId, status.mode);
+        const badge = document.getElementById(`mode_badge_${boardId}`);
+        if (badge && status.mode) badge.textContent = status.mode;
 
         const statusEl = document.getElementById(`live_status_${boardId}`);
         if (statusEl) {
@@ -235,42 +168,12 @@
         }
     }
 
-    function connectBoardStream(boardId) {
-        const url = `/api/board/${encodeURIComponent(boardId)}/stream`;
-        const source = new EventSource(url);
-
-        source.onmessage = event => {
-            try {
-                const snapshot = JSON.parse(event.data);
-                applyBoardSnapshot(snapshot);
-            } catch (_) {
-                // Ignore malformed events
-            }
-        };
-
-        source.onerror = () => {
-            const statusEl = document.getElementById(`live_status_${boardId}`);
-            if (statusEl) {
-                statusEl.innerHTML = '<span class="status-dot status-offline"></span>Reconnecting';
-            }
-            // EventSource automatically reconnects
-        };
-    }
-
-    document.querySelectorAll('.board-cmd-btn').forEach(btn => {
-        btn.addEventListener('click', () => {
-            const boardId = btn.dataset.boardId;
-            const action = btn.dataset.action;
-            const payload = { action };
-            if (action === 'set_mode') {
-                payload.mode = btn.dataset.mode;
-            }
-            sendBoardCommand(boardId, payload, btn);
-        });
-    });
-
     document.querySelectorAll('.board-card').forEach(card => {
-        connectBoardStream(card.dataset.boardId);
+        const boardId = card.dataset.boardId;
+        const source = new EventSource(`/api/board/${encodeURIComponent(boardId)}/stream`);
+        source.onmessage = event => {
+            try { applyBoardSnapshot(JSON.parse(event.data)); } catch (_) {}
+        };
     });
 </script>
 {% endblock %}

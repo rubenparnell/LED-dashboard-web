@@ -1,0 +1,995 @@
+{% extends "base.html" %}
+
+{% block title %}{{ device.name if device.name else 'Board ' ~ device.board_id }}{% endblock %}
+
+{% block head %}
+<link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    crossorigin=""
+/>
+<style>
+    .led-bezel {
+        background: #0d0d0d;
+        border: 8px solid #222;
+        border-radius: 12px;
+        padding: 12px;
+        box-shadow: inset 0 0 16px rgba(0, 0, 0, 0.95), 0 6px 18px rgba(0, 0, 0, 0.3);
+        transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+    .led-bezel.editor-focused {
+        border-color: #f67319;
+        box-shadow: inset 0 0 16px rgba(0, 0, 0, 0.95), 0 0 0 3px rgba(246, 115, 25, 0.3);
+    }
+    .led-screen {
+        width: 100%;
+        aspect-ratio: 2 / 1;
+        background: #000;
+        position: relative;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        border-radius: 4px;
+        overflow: hidden;
+    }
+    .led-screen img,
+    .led-screen canvas {
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
+        image-rendering: pixelated;
+        image-rendering: crisp-edges;
+        display: block;
+    }
+    .led-screen canvas {
+        cursor: text;
+    }
+    .led-grid-overlay {
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+        background-image:
+            linear-gradient(to right, rgba(0, 0, 0, 0.23) 1px, transparent 1px),
+            linear-gradient(to bottom, rgba(0, 0, 0, 0.23) 1px, transparent 1px);
+        background-size: calc(100% / 96) calc(100% / 48);
+    }
+    .physical-btn {
+        background: #f67319;
+        border: 2px solid #c9580c;
+        color: #111;
+        font-weight: 600;
+        box-shadow: 0 4px 0 #9f4408;
+        transition: transform 0.06s ease, box-shadow 0.06s ease;
+    }
+    .physical-btn:hover { background: #ff842f; color: #111; }
+    .physical-btn:active { transform: translateY(3px); box-shadow: 0 1px 0 #9f4408; }
+    .status-dot {
+        display: inline-block;
+        width: 9px;
+        height: 9px;
+        border-radius: 50%;
+        margin-right: 5px;
+    }
+    .status-online { background-color: #198754; }
+    .status-offline { background-color: #6c757d; }
+    .location-map {
+        height: 270px;
+        width: 100%;
+        border-radius: 6px;
+        border: 1px solid #ced4da;
+    }
+</style>
+{% endblock %}
+
+{% block content %}
+    <!-- Top Header & Board Name -->
+    <div class="d-flex justify-content-between align-items-center flex-wrap gap-3 mb-4">
+        <div class="d-flex align-items-center gap-2 flex-wrap">
+            <a href="{{ url_for('main.home') }}" class="btn btn-sm btn-outline-secondary">&larr; My Boards</a>
+            <h2 class="mb-0" id="boardTitleHeading">{{ device.name if device.name else 'Board ' ~ device.board_id }}</h2>
+            <code class="text-muted">{{ device.board_id }}</code>
+        </div>
+        <div class="d-flex align-items-center gap-2">
+            <div class="input-group input-group-sm" style="max-width: 260px;">
+                <input type="text" id="boardNameInput" class="form-control" maxlength="128" placeholder="Board name..." value="{{ settings.board_name }}">
+                <button class="btn btn-outline-secondary" type="button" id="saveNameBtn">Rename</button>
+            </div>
+            <span class="small text-muted ms-2" id="liveStatusIndicator">
+                <span class="status-dot status-offline"></span>Waiting
+            </span>
+            <span class="badge bg-dark" id="activeModeBadge">{{ current_mode }}</span>
+        </div>
+    </div>
+
+    <div class="row g-4">
+        <!-- LEFT COLUMN: Live Board Screen + Remote Controls + Contextual Page Settings -->
+        <div class="col-12 col-lg-7">
+            <div class="card shadow-sm mb-4">
+                <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
+                    <strong id="screenHeaderTitle">Live Board Screen</strong>
+                    <!-- Shown only when on Messages page -->
+                    <div class="d-none align-items-center gap-2" id="msgPageNav">
+                        <span class="badge bg-secondary" id="msgEditorModeBadge">New message at bottom</span>
+                        <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2" id="prevMsgPage">&larr;</button>
+                        <span class="small text-muted" id="msgPageLabel">1/1</span>
+                        <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2" id="nextMsgPage">&rarr;</button>
+                    </div>
+                </div>
+                <div class="card-body">
+                    <div class="led-bezel mb-3" id="ledBezel">
+                        <div class="led-screen">
+                            <!-- Standard live PNG preview (all non-message pages) -->
+                            <img
+                                id="livePreviewImg"
+                                alt="Live preview"
+                                class="{% if not has_frame %}d-none{% endif %}"
+                                src="{% if has_frame %}{{ url_for('main.api_get_board_frame', board_id=device.board_id) }}{% endif %}"
+                            >
+                            <div id="livePreviewEmpty" class="text-secondary small text-center px-3 {% if has_frame %}d-none{% endif %}">
+                                Waiting for live preview&hellip;
+                            </div>
+
+                            <!-- Interactive 4x6 LED Canvas Editor (active when on Messages page) -->
+                            <canvas id="ledMessageCanvas" width="96" height="48" class="d-none"></canvas>
+
+                            <div class="led-grid-overlay"></div>
+                        </div>
+                    </div>
+
+                    <!-- Physical Button Controls -->
+                    <div class="d-flex gap-2 align-items-center mb-3">
+                        <button type="button" class="btn btn-outline-secondary board-cmd-btn" data-action="prev">&larr; Prev</button>
+                        <button type="button" class="btn physical-btn flex-grow-1 board-cmd-btn" data-action="next">
+                            Press Button (Next Page) &rarr;
+                        </button>
+                    </div>
+
+                    <!-- Enabled Page Quick-Jump Pills -->
+                    <div>
+                        <div class="small text-muted mb-1">Switch board page:</div>
+                        <div class="d-flex flex-wrap gap-1" id="pagePillsContainer">
+                            {% for p in enabled_pages %}
+                            <button
+                                type="button"
+                                class="btn btn-sm {% if p.id == current_mode %}btn-primary{% else %}btn-outline-secondary{% endif %} page-jump-btn"
+                                data-mode="{{ p.id }}"
+                            >{{ p.label }}</button>
+                            {% endfor %}
+                        </div>
+                    </div>
+                    <div class="small text-muted mt-2" id="globalFeedback"></div>
+                </div>
+            </div>
+
+            <!-- CONTEXTUAL SETTINGS FOR THE CURRENTLY ACTIVE PAGE -->
+            <div class="card shadow-sm">
+                <div class="card-header d-flex justify-content-between align-items-center">
+                    <strong id="contextSettingsTitle">Page Settings</strong>
+                    <span class="small text-success" id="contextSaveFeedback"></span>
+                </div>
+                <div class="card-body">
+                    <!-- 1. MESSAGES PAGE CONTROLS -->
+                    <div id="ctxMessages" class="d-none">
+                        <div class="small text-muted mb-2" id="msgHoverHint">
+                            Click your message on the screen above to edit/delete &middot; Click another user's message to insert above it
+                        </div>
+                        <div class="row g-2 align-items-center mb-3">
+                            <div class="col">
+                                <input
+                                    type="text"
+                                    id="messageInput"
+                                    class="form-control"
+                                    placeholder="Type directly onto the board and press Enter..."
+                                    autocomplete="off"
+                                >
+                            </div>
+                            <div class="col-auto d-flex gap-2">
+                                <button type="button" class="btn btn-primary" id="msgSaveBtn">Add</button>
+                                <button type="button" class="btn btn-outline-danger d-none" id="msgDeleteBtn">Delete</button>
+                                <button type="button" class="btn btn-outline-secondary d-none" id="msgCancelBtn">Cancel</button>
+                            </div>
+                        </div>
+                        <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 pt-2 border-top">
+                            <div class="d-flex align-items-center gap-2">
+                                <label for="userColourInput" class="form-label mb-0 small text-muted"><strong>Your message colour:</strong></label>
+                                <input type="color" id="userColourInput" value="{{ current_user.colour }}" class="form-control form-control-color">
+                                <button type="button" class="btn btn-sm btn-outline-primary" id="saveColourBtn">Save Colour</button>
+                            </div>
+                            <span class="small text-muted" id="msgCharCount">0 chars</span>
+                        </div>
+                    </div>
+
+                    <!-- 2. METRO PAGE SETTINGS -->
+                    <div id="ctxMetro" class="d-none">
+                        {% if device.size == "small" %}
+                        <div class="mb-3">
+                            <label for="metroStationSingle" class="form-label">Station</label>
+                            <select class="form-select" id="metroStationSingle">
+                                {% for code, name in stations.items() %}
+                                    <option value="{{ code }}" {% if code == settings.station %}selected{% endif %}>{{ name }}</option>
+                                {% endfor %}
+                            </select>
+                        </div>
+                        {% else %}
+                        <div class="row g-3 mb-3">
+                            <div class="col-md-8">
+                                <label for="metroStation1" class="form-label">Top Station</label>
+                                <select class="form-select" id="metroStation1">
+                                    {% for code, name in stations.items() %}
+                                        <option value="{{ code }}" {% if code == settings.station1 %}selected{% endif %}>{{ name }}</option>
+                                    {% endfor %}
+                                </select>
+                            </div>
+                            <div class="col-md-4">
+                                <label for="metroPlatform1" class="form-label">Top Platform</label>
+                                <input type="text" class="form-control" id="metroPlatform1" value="{{ settings.platform1 }}">
+                            </div>
+                            <div class="col-md-8">
+                                <label for="metroStation2" class="form-label">Bottom Station</label>
+                                <select class="form-select" id="metroStation2">
+                                    {% for code, name in stations.items() %}
+                                        <option value="{{ code }}" {% if code == settings.station2 %}selected{% endif %}>{{ name }}</option>
+                                    {% endfor %}
+                                </select>
+                            </div>
+                            <div class="col-md-4">
+                                <label for="metroPlatform2" class="form-label">Bottom Platform</label>
+                                <input type="text" class="form-control" id="metroPlatform2" value="{{ settings.platform2 }}">
+                            </div>
+                        </div>
+                        {% endif %}
+                        <button type="button" class="btn btn-primary" id="saveMetroBtn">Save Metro Settings</button>
+                    </div>
+
+                    <!-- 3. WEATHER & WEATHER GRAPH SETTINGS -->
+                    <div id="ctxWeather" class="d-none">
+                        <div class="d-flex justify-content-between align-items-center mb-1 flex-wrap gap-2">
+                            <label class="form-label mb-0">Weather Location</label>
+                            <button type="button" class="btn btn-sm btn-outline-primary" id="useMyLocationBtn">Use My Location</button>
+                        </div>
+                        <div class="form-text mb-2">Click the map or drag the pin to set your board's weather location.</div>
+                        <div id="weatherMap" class="location-map mb-1" data-lat="{{ settings.lat }}" data-lon="{{ settings.lon }}"></div>
+                        <div class="d-flex justify-content-between align-items-center mb-3 small text-muted flex-wrap gap-2">
+                            <span id="coordsReadout">Selected: {{ "%.5f"|format(settings.lat) }}, {{ "%.5f"|format(settings.lon) }}</span>
+                            <span id="geoStatus"></span>
+                        </div>
+
+                        <div id="weatherHoursWrap" class="mb-3">
+                            <label class="form-label mb-1">Forecast Column Times</label>
+                            <div class="form-text mb-2">Choose the 4 hours shown across the forecast columns.</div>
+                            <div class="row g-2">
+                                {% for slot in range(4) %}
+                                <div class="col-6 col-md-3">
+                                    <select class="form-select forecast-hour-select">
+                                        {% for h in range(24) %}
+                                            <option value="{{ h }}" {% if settings.forecast_hours[slot] == h %}selected{% endif %}>
+                                                {{ "%02d:00"|format(h) }}
+                                            </option>
+                                        {% endfor %}
+                                    </select>
+                                </div>
+                                {% endfor %}
+                            </div>
+                        </div>
+
+                        <button type="button" class="btn btn-primary" id="saveWeatherBtn">Save Weather Settings</button>
+                    </div>
+
+                    <!-- 4. GENERIC / NO EXTRA SETTINGS NEEDED -->
+                    <div id="ctxInfo" class="d-none text-muted small py-2">
+                        This page has no per-board settings to configure — it updates automatically.
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- RIGHT COLUMN: Choose Enabled Pages & Order for This Board -->
+        <div class="col-12 col-lg-5">
+            <div class="card shadow-sm">
+                <div class="card-header d-flex justify-content-between align-items-center">
+                    <strong>Pages on This Board</strong>
+                    <span class="small text-success" id="pagesSaveFeedback"></span>
+                </div>
+                <div class="card-body">
+                    <div class="form-text mb-2">
+                        Check the pages you want on this board and use the arrows to set their cycle order.
+                    </div>
+                    <ul class="list-group mb-3" id="pageOrderList">
+                        {% for page in ordered_pages %}
+                        <li class="list-group-item d-flex justify-content-between align-items-center page-order-item">
+                            <div class="form-check mb-0">
+                                <input
+                                    class="form-check-input page-enable-cb"
+                                    type="checkbox"
+                                    value="{{ page.id }}"
+                                    id="cb_page_{{ page.id }}"
+                                    {% if page.enabled %}checked{% endif %}
+                                >
+                                <label class="form-check-label" for="cb_page_{{ page.id }}">
+                                    {{ page.label }}
+                                    <code class="text-muted small ms-1">{{ page.id }}</code>
+                                </label>
+                            </div>
+                            <div class="btn-group btn-group-sm">
+                                <button type="button" class="btn btn-outline-secondary move-up" title="Move up">&uarr;</button>
+                                <button type="button" class="btn btn-outline-secondary move-down" title="Move down">&darr;</button>
+                            </div>
+                        </li>
+                        {% endfor %}
+                    </ul>
+                    <button type="button" class="btn btn-primary w-100" id="savePagesBtn">Save Pages &amp; Order</button>
+                </div>
+            </div>
+        </div>
+    </div>
+{% endblock %}
+
+{% block scripts %}
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+<script>
+    const BOARD_ID = {{ device.board_id | tojson }};
+    const BOARD_SIZE = {{ (device.size or 'large') | tojson }};
+    const PAGE_CAPABILITIES = {{ page_capabilities | tojson }};
+    let boardMessages = {{ board_messages | tojson }};
+    let activeMode = {{ current_mode | tojson }};
+</script>
+{% raw %}
+<script>
+    const RAIN_COLOUR = '#21e3fd';
+    const PRIMARY_COLOUR = '#f67319';
+    const LINES_PER_PAGE = 8;
+    const NORMAL_WIDTH = 24;
+    const LAST_LINE_WIDTH = 21;
+
+    const liveImg = document.getElementById('livePreviewImg');
+    const liveEmpty = document.getElementById('livePreviewEmpty');
+    const msgCanvas = document.getElementById('ledMessageCanvas');
+    const msgCtx = msgCanvas.getContext('2d');
+    const ledBezel = document.getElementById('ledBezel');
+    const screenHeaderTitle = document.getElementById('screenHeaderTitle');
+    const msgPageNav = document.getElementById('msgPageNav');
+    const activeModeBadge = document.getElementById('activeModeBadge');
+    const liveStatusEl = document.getElementById('liveStatusIndicator');
+    const pagePillsContainer = document.getElementById('pagePillsContainer');
+    const globalFeedback = document.getElementById('globalFeedback');
+    const ctxTitle = document.getElementById('contextSettingsTitle');
+    const ctxSaveFeedback = document.getElementById('contextSaveFeedback');
+
+    const ctxPanels = {
+        messages: document.getElementById('ctxMessages'),
+        metro: document.getElementById('ctxMetro'),
+        weather: document.getElementById('ctxWeather'),
+        info: document.getElementById('ctxInfo'),
+    };
+    const weatherHoursWrap = document.getElementById('weatherHoursWrap');
+
+    function flashFeedback(el, msg, isError = false) {
+        if (!el) return;
+        el.textContent = msg;
+        el.className = isError ? 'small text-danger' : 'small text-success';
+        setTimeout(() => {
+            if (el.textContent === msg) el.textContent = '';
+        }, 3000);
+    }
+
+    // --- LEAFLET WEATHER MAP (lazy-initialized / resized when visible) ---
+    let leafletMap = null;
+    let leafletMarker = null;
+    let selectedLat = parseFloat(document.getElementById('weatherMap').dataset.lat);
+    let selectedLon = parseFloat(document.getElementById('weatherMap').dataset.lon);
+    if (Number.isNaN(selectedLat) || Number.isNaN(selectedLon) || (selectedLat === 0 && selectedLon === 0)) {
+        selectedLat = 55.0170;
+        selectedLon = -1.4250;
+    }
+
+    function ensureWeatherMap() {
+        if (!leafletMap) {
+            leafletMap = L.map('weatherMap').setView([selectedLat, selectedLon], 12);
+            L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+                maxZoom: 19,
+                attribution: '&copy; OpenStreetMap contributors'
+            }).addTo(leafletMap);
+            leafletMarker = L.marker([selectedLat, selectedLon], { draggable: true }).addTo(leafletMap);
+
+            leafletMap.on('click', e => updatePin(e.latlng.lat, e.latlng.lng));
+            leafletMarker.on('dragend', () => {
+                const p = leafletMarker.getLatLng();
+                updatePin(p.lat, p.lng);
+            });
+            updatePin(selectedLat, selectedLon);
+        }
+        setTimeout(() => leafletMap.invalidateSize(), 60);
+    }
+
+    function updatePin(lat, lon, zoom) {
+        selectedLat = Number(lat);
+        selectedLon = Number(lon);
+        document.getElementById('coordsReadout').textContent =
+            `Selected: ${selectedLat.toFixed(5)}, ${selectedLon.toFixed(5)}`;
+        if (leafletMarker) leafletMarker.setLatLng([selectedLat, selectedLon]);
+        if (leafletMap) {
+            if (zoom) leafletMap.setView([selectedLat, selectedLon], zoom);
+            else leafletMap.panTo([selectedLat, selectedLon]);
+        }
+    }
+
+    document.getElementById('useMyLocationBtn').addEventListener('click', () => {
+        const statusEl = document.getElementById('geoStatus');
+        if (!navigator.geolocation) {
+            statusEl.textContent = 'Geolocation not supported.';
+            return;
+        }
+        statusEl.textContent = 'Locating...';
+        navigator.geolocation.getCurrentPosition(
+            pos => {
+                updatePin(pos.coords.latitude, pos.coords.longitude, 13);
+                statusEl.textContent = 'Location updated!';
+            },
+            err => { statusEl.textContent = `Could not locate: ${err.message}`; },
+            { timeout: 10000 }
+        );
+    });
+
+    // --- SWITCH CONTEXTUAL UI WHEN ACTIVE MODE CHANGES ---
+    function syncContextualUI(mode) {
+        activeMode = mode || activeMode;
+        activeModeBadge.textContent = activeMode;
+
+        // Highlight active quick-jump pill
+        pagePillsContainer.querySelectorAll('.page-jump-btn').forEach(btn => {
+            const isAct = btn.dataset.mode === activeMode;
+            btn.classList.toggle('btn-primary', isAct);
+            btn.classList.toggle('btn-outline-secondary', !isAct);
+        });
+
+        const caps = PAGE_CAPABILITIES[activeMode] || { label: activeMode };
+        ctxTitle.textContent = `${caps.label || activeMode} — Settings`;
+        Object.values(ctxPanels).forEach(p => p.classList.add('d-none'));
+
+        const isMsgMode = Boolean(caps.has_messages);
+        msgCanvas.classList.toggle('d-none', !isMsgMode);
+        msgPageNav.classList.toggle('d-none', !isMsgMode);
+        msgPageNav.classList.toggle('d-flex', isMsgMode);
+        screenHeaderTitle.textContent = isMsgMode
+            ? 'Interactive Messages Screen (Click lines to edit or insert)'
+            : `Live Board Screen — ${caps.label || activeMode}`;
+
+        if (isMsgMode) {
+            liveImg.classList.add('d-none');
+            liveEmpty.classList.add('d-none');
+            ctxPanels.messages.classList.remove('d-none');
+            renderMessagesCanvas();
+        } else {
+            ledBezel.classList.remove('editor-focused');
+            if (liveImg.getAttribute('src')) {
+                liveImg.classList.remove('d-none');
+                liveEmpty.classList.add('d-none');
+            } else {
+                liveEmpty.classList.remove('d-none');
+            }
+
+            if (caps.has_metro) {
+                ctxPanels.metro.classList.remove('d-none');
+            } else if (caps.has_weather_map) {
+                ctxPanels.weather.classList.remove('d-none');
+                weatherHoursWrap.classList.toggle('d-none', !caps.has_weather_hours);
+                ensureWeatherMap();
+            } else {
+                ctxPanels.info.classList.remove('d-none');
+                ctxPanels.info.textContent = caps.screen_off
+                    ? 'The board display is currently turned off. Press Next Page or pick a page above to wake it.'
+                    : `No extra settings needed for "${caps.label || activeMode}" — this page updates automatically.`;
+            }
+        }
+    }
+
+    // --- REMOTE COMMANDS & SSE LIVE STREAM ---
+    let lastFrameTs = null;
+
+    async function sendCommand(payload, btn) {
+        if (btn) btn.disabled = true;
+        if (payload.action === 'set_mode' && payload.mode) {
+            syncContextualUI(payload.mode);
+        }
+        try {
+            const resp = await fetch(`/api/board/${encodeURIComponent(BOARD_ID)}/command`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload),
+            });
+            if (!resp.ok) {
+                const d = await resp.json().catch(() => ({}));
+                flashFeedback(globalFeedback, d.error || 'Command failed.', true);
+            }
+        } catch (_) {
+            flashFeedback(globalFeedback, 'Network error sending command.', true);
+        } finally {
+            if (btn) btn.disabled = false;
+        }
+    }
+
+    document.querySelectorAll('.board-cmd-btn').forEach(btn => {
+        btn.addEventListener('click', () => sendCommand({ action: btn.dataset.action }, btn));
+    });
+
+    function bindJumpPills() {
+        pagePillsContainer.querySelectorAll('.page-jump-btn').forEach(btn => {
+            btn.addEventListener('click', () => {
+                sendCommand({ action: 'set_mode', mode: btn.dataset.mode }, btn);
+            });
+        });
+    }
+    bindJumpPills();
+
+    const sse = new EventSource(`/api/board/${encodeURIComponent(BOARD_ID)}/stream`);
+    sse.onmessage = event => {
+        try {
+            const snap = JSON.parse(event.data);
+            const dotClass = snap.online ? 'status-online' : 'status-offline';
+            liveStatusEl.innerHTML = `<span class="status-dot ${dotClass}"></span>${snap.online ? 'Live' : 'Offline'}`;
+
+            if (snap.mode && snap.mode !== activeMode) {
+                syncContextualUI(snap.mode);
+            }
+
+            if (snap.has_frame && snap.frame_ts && snap.frame_ts !== lastFrameTs) {
+                lastFrameTs = snap.frame_ts;
+                const nextUrl = `/api/board/${encodeURIComponent(BOARD_ID)}/frame?ts=${encodeURIComponent(snap.frame_ts)}`;
+                const loader = new Image();
+                loader.onload = () => {
+                    liveImg.src = nextUrl;
+                    const caps = PAGE_CAPABILITIES[activeMode] || {};
+                    if (!caps.has_messages) {
+                        liveImg.classList.remove('d-none');
+                        liveEmpty.classList.add('d-none');
+                    }
+                };
+                loader.src = nextUrl;
+            }
+        } catch (_) {}
+    };
+
+    // --- PARTIAL SETTINGS SAVES ---
+    async function savePartialSettings(payload, feedbackEl, successMsg) {
+        try {
+            const resp = await fetch(`/api/board/${encodeURIComponent(BOARD_ID)}/settings`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload),
+            });
+            const data = await resp.json().catch(() => ({}));
+            if (!resp.ok) {
+                flashFeedback(feedbackEl, data.error || 'Failed to save.', true);
+                return null;
+            }
+            flashFeedback(feedbackEl, successMsg);
+            return data;
+        } catch (_) {
+            flashFeedback(feedbackEl, 'Network error saving settings.', true);
+            return null;
+        }
+    }
+
+    document.getElementById('saveNameBtn').addEventListener('click', async () => {
+        const name = document.getElementById('boardNameInput').value.trim();
+        const res = await savePartialSettings({ board_name: name }, globalFeedback, 'Board renamed!');
+        if (res) {
+            document.getElementById('boardTitleHeading').textContent = res.board_name || `Board ${BOARD_ID}`;
+        }
+    });
+
+    document.getElementById('saveMetroBtn').addEventListener('click', () => {
+        const payload = BOARD_SIZE === 'small'
+            ? { station: document.getElementById('metroStationSingle').value }
+            : {
+                station1: document.getElementById('metroStation1').value,
+                platform1: document.getElementById('metroPlatform1').value,
+                station2: document.getElementById('metroStation2').value,
+                platform2: document.getElementById('metroPlatform2').value,
+            };
+        savePartialSettings(payload, ctxSaveFeedback, 'Metro settings saved & pushed!');
+    });
+
+    document.getElementById('saveWeatherBtn').addEventListener('click', () => {
+        const hours = Array.from(document.querySelectorAll('.forecast-hour-select')).map(s => parseInt(s.value, 10));
+        if (new Set(hours).size !== 4) {
+            flashFeedback(ctxSaveFeedback, 'Choose 4 different forecast hours.', true);
+            return;
+        }
+        savePartialSettings(
+            { lat: selectedLat, lon: selectedLon, forecast_hours: hours },
+            ctxSaveFeedback,
+            'Weather settings saved & pushed!'
+        );
+    });
+
+    // --- PAGES CHECKLIST & REORDERING ---
+    const pageOrderList = document.getElementById('pageOrderList');
+    const pagesSaveFeedback = document.getElementById('pagesSaveFeedback');
+
+    function updateMoveButtons() {
+        const items = pageOrderList.querySelectorAll('.page-order-item');
+        items.forEach((item, idx) => {
+            item.querySelector('.move-up').disabled = idx === 0;
+            item.querySelector('.move-down').disabled = idx === items.length - 1;
+        });
+    }
+    updateMoveButtons();
+
+    pageOrderList.addEventListener('click', e => {
+        const up = e.target.closest('.move-up');
+        const down = e.target.closest('.move-down');
+        if (!up && !down) return;
+        const item = e.target.closest('.page-order-item');
+        if (up && item.previousElementSibling) {
+            pageOrderList.insertBefore(item, item.previousElementSibling);
+        } else if (down && item.nextElementSibling) {
+            pageOrderList.insertBefore(item.nextElementSibling, item);
+        }
+        updateMoveButtons();
+    });
+
+    document.getElementById('savePagesBtn').addEventListener('click', async () => {
+        const checked = Array.from(pageOrderList.querySelectorAll('.page-enable-cb:checked')).map(cb => cb.value);
+        if (checked.length === 0) {
+            flashFeedback(pagesSaveFeedback, 'Select at least 1 page.', true);
+            return;
+        }
+        const res = await savePartialSettings({ pages: checked }, pagesSaveFeedback, 'Pages updated!');
+        if (res && res.enabled_pages) {
+            pagePillsContainer.innerHTML = res.enabled_pages.map(p => {
+                const cls = p.id === activeMode ? 'btn-primary' : 'btn-outline-secondary';
+                return `<button type="button" class="btn btn-sm ${cls} page-jump-btn" data-mode="${p.id}">${p.label}</button>`;
+            }).join('');
+            bindJumpPills();
+        }
+    });
+
+    // --- INTERACTIVE 4x6 MESSAGES CANVAS EDITOR ---
+    const messageInput = document.getElementById('messageInput');
+    const colourInput = document.getElementById('userColourInput');
+    const msgModeBadge = document.getElementById('msgEditorModeBadge');
+    const msgHoverHint = document.getElementById('msgHoverHint');
+    const msgSaveBtn = document.getElementById('msgSaveBtn');
+    const msgDeleteBtn = document.getElementById('msgDeleteBtn');
+    const msgCancelBtn = document.getElementById('msgCancelBtn');
+    const prevMsgPageBtn = document.getElementById('prevMsgPage');
+    const nextMsgPageBtn = document.getElementById('nextMsgPage');
+    const msgPageLabel = document.getElementById('msgPageLabel');
+    const msgCharCount = document.getElementById('msgCharCount');
+
+    let font4x6 = null;
+    let msgPage = 0;
+    let msgTotalPages = 1;
+    let cursorVisible = true;
+    let manualMsgPage = false;
+    let hoveredMsgId = null;
+    let editorMode = 'append'; // 'append' | 'insert_before' | 'edit'
+    let targetMsgId = null;
+    let renderedLineMeta = [];
+    let msgBusy = false;
+
+    fetch('/static/font_4x6.json')
+        .then(r => r.json())
+        .then(d => { font4x6 = d; renderMessagesCanvas(); })
+        .catch(() => renderMessagesCanvas());
+
+    function setMsgEditorMode(mode, msg = null) {
+        editorMode = mode;
+        targetMsgId = msg ? msg.id : null;
+        manualMsgPage = false;
+
+        if (mode === 'edit' && msg) {
+            messageInput.value = msg.text;
+            msgModeBadge.textContent = 'Editing your message';
+            msgModeBadge.className = 'badge bg-primary';
+            msgSaveBtn.textContent = 'Save';
+            msgDeleteBtn.classList.remove('d-none');
+            msgCancelBtn.classList.remove('d-none');
+            messageInput.placeholder = 'Edit message (clear & press Enter to delete)...';
+        } else if (mode === 'insert_before' && msg) {
+            messageInput.value = '';
+            msgModeBadge.textContent = `Inserting above ${msg.user_email}`;
+            msgModeBadge.className = 'badge bg-warning text-dark';
+            msgSaveBtn.textContent = 'Insert';
+            msgDeleteBtn.classList.add('d-none');
+            msgCancelBtn.classList.remove('d-none');
+            messageInput.placeholder = `Type message to insert above ${msg.user_email}...`;
+        } else {
+            editorMode = 'append';
+            targetMsgId = null;
+            messageInput.value = '';
+            msgModeBadge.textContent = 'New message at bottom';
+            msgModeBadge.className = 'badge bg-secondary';
+            msgSaveBtn.textContent = 'Add';
+            msgDeleteBtn.classList.add('d-none');
+            msgCancelBtn.classList.add('d-none');
+            messageInput.placeholder = 'Type directly onto the board and press Enter...';
+        }
+        cursorVisible = true;
+        messageInput.focus();
+        renderMessagesCanvas();
+    }
+
+    function buildWorkingMessages() {
+        const userCol = colourInput.value || PRIMARY_COLOUR;
+        const draft = messageInput.value;
+        const list = [];
+
+        for (const m of boardMessages) {
+            const base = {
+                id: m.id,
+                text: m.text,
+                colour: m.is_current_user ? userCol : m.colour,
+                user_email: m.user_email,
+                is_current_user: m.is_current_user,
+                isDraft: false,
+            };
+            if (editorMode === 'insert_before' && m.id === targetMsgId) {
+                list.push({ id: null, text: draft, colour: userCol, is_current_user: true, isDraft: true });
+            }
+            if (editorMode === 'edit' && m.id === targetMsgId) {
+                list.push({ ...base, text: draft, isDraft: true });
+            } else {
+                list.push(base);
+            }
+        }
+        if (editorMode === 'append') {
+            list.push({ id: null, text: draft, colour: userCol, is_current_user: true, isDraft: true });
+        }
+        return list;
+    }
+
+    function wrapMessagesList(messages) {
+        const allLines = [];
+        for (const msg of messages) {
+            const text = String(msg.text || '');
+            const colour = msg.colour || PRIMARY_COLOUR;
+            const isDraft = Boolean(msg.isDraft);
+            if (!text.trim() && !isDraft) continue;
+
+            const words = text.trim() ? text.trim().split(/\s+/) : [];
+            let cur = '';
+            const limFn = () => ((allLines.length + 1) % LINES_PER_PAGE === 0 ? LAST_LINE_WIDTH : NORMAL_WIDTH);
+
+            if (words.length === 0 && isDraft) {
+                allLines.push({ text: '', colour, msgId: msg.id, isCurrentUser: msg.is_current_user, isDraft: true, endsDraft: true, isFirstLine: true });
+                continue;
+            }
+
+            let first = true;
+            for (const rawW of words) {
+                let w = rawW;
+                let lim = limFn();
+                if (!cur) {
+                    while (w.length > lim) {
+                        allLines.push({ text: w.slice(0, lim), colour, msgId: msg.id, isCurrentUser: msg.is_current_user, isDraft, endsDraft: false, isFirstLine: first });
+                        first = false; w = w.slice(lim); lim = limFn();
+                    }
+                    cur = w;
+                } else if (cur.length + 1 + w.length <= lim) {
+                    cur += ' ' + w;
+                } else {
+                    allLines.push({ text: cur, colour, msgId: msg.id, isCurrentUser: msg.is_current_user, isDraft, endsDraft: false, isFirstLine: first });
+                    first = false; lim = limFn();
+                    while (w.length > lim) {
+                        allLines.push({ text: w.slice(0, lim), colour, msgId: msg.id, isCurrentUser: msg.is_current_user, isDraft, endsDraft: false, isFirstLine: first });
+                        first = false; w = w.slice(lim); lim = limFn();
+                    }
+                    cur = w;
+                }
+            }
+            if (cur) {
+                allLines.push({ text: cur, colour, msgId: msg.id, isCurrentUser: msg.is_current_user, isDraft, endsDraft: isDraft, isFirstLine: first });
+            }
+        }
+        return allLines;
+    }
+
+    function drawMsgText(text, x, y, colour) {
+        msgCtx.fillStyle = colour;
+        if (!font4x6) {
+            msgCtx.font = '6px monospace';
+            msgCtx.textBaseline = 'top';
+            msgCtx.fillText(text, x, y);
+            return x + text.length * 4;
+        }
+        let curX = x;
+        for (const ch of text) {
+            const g = font4x6.glyphs[ch] || font4x6.glyphs['?'];
+            if (g) {
+                const gw = g.gw || 4;
+                for (let r = 0; r < g.r.length; r++) {
+                    for (let c = 0; c < gw; c++) {
+                        if ((g.r[r] >> (gw - 1 - c)) & 1) msgCtx.fillRect(curX + c, y + r, 1, 1);
+                    }
+                }
+                curX += g.w;
+            } else {
+                curX += 4;
+            }
+        }
+        return curX;
+    }
+
+    function renderMessagesCanvas() {
+        const caps = PAGE_CAPABILITIES[activeMode] || {};
+        if (!caps.has_messages) return;
+
+        msgCtx.fillStyle = '#000000';
+        msgCtx.fillRect(0, 0, 96, 48);
+
+        const userCol = colourInput.value || PRIMARY_COLOUR;
+        const draft = messageInput.value;
+        const allLines = wrapMessagesList(buildWorkingMessages());
+        msgTotalPages = Math.max(1, Math.ceil(allLines.length / LINES_PER_PAGE));
+
+        if (!manualMsgPage) {
+            const idx = allLines.findIndex(l => l.endsDraft);
+            msgPage = idx >= 0 ? Math.floor(idx / LINES_PER_PAGE) : msgTotalPages - 1;
+        }
+        msgPage = Math.max(0, Math.min(msgPage, msgTotalPages - 1));
+
+        const visible = allLines.slice(msgPage * LINES_PER_PAGE, (msgPage + 1) * LINES_PER_PAGE);
+        renderedLineMeta = visible;
+
+        for (let i = 0; i < visible.length; i++) {
+            const line = visible[i];
+            const y = i * 6;
+            if (line.isDraft) {
+                msgCtx.fillStyle = 'rgba(255,255,255,0.08)';
+                msgCtx.fillRect(0, y, 96, 6);
+            } else if (hoveredMsgId !== null && line.msgId === hoveredMsgId) {
+                msgCtx.fillStyle = line.isCurrentUser ? 'rgba(13,110,253,0.22)' : 'rgba(246,115,25,0.16)';
+                msgCtx.fillRect(0, y, 96, 6);
+                if (!line.isCurrentUser && line.isFirstLine) {
+                    msgCtx.fillStyle = PRIMARY_COLOUR;
+                    msgCtx.fillRect(0, y, 96, 1);
+                }
+            }
+            const endX = drawMsgText(line.text, 0, y, line.colour);
+            if (line.endsDraft && cursorVisible && document.activeElement === messageInput) {
+                const cx = Math.min(94, endX + (line.text.length > 0 && draft.endsWith(' ') ? 3 : 0));
+                msgCtx.fillStyle = userCol;
+                msgCtx.fillRect(cx, y, 2, 5);
+            }
+        }
+
+        const pTxt = `${msgPage + 1}/${msgTotalPages}`;
+        const pW = font4x6 ? [...pTxt].reduce((s, ch) => s + ((font4x6.glyphs[ch] || { w: 4 }).w), 0) : pTxt.length * 4;
+        drawMsgText(pTxt, 96 - pW, 42, RAIN_COLOUR);
+
+        msgPageLabel.textContent = `${msgPage + 1}/${msgTotalPages}`;
+        prevMsgPageBtn.disabled = msgPage === 0;
+        nextMsgPageBtn.disabled = msgPage >= msgTotalPages - 1;
+        msgCharCount.textContent = `${draft.length} char${draft.length === 1 ? '' : 's'}`;
+    }
+
+    function hitMessageAt(e) {
+        const rect = msgCanvas.getBoundingClientRect();
+        const lineIdx = Math.floor(((e.clientY - rect.top) / rect.height) * LINES_PER_PAGE);
+        if (lineIdx < 0 || lineIdx >= renderedLineMeta.length) return null;
+        const meta = renderedLineMeta[lineIdx];
+        if (!meta || meta.msgId === null || meta.isDraft) return null;
+        return boardMessages.find(m => m.id === meta.msgId) || null;
+    }
+
+    msgCanvas.addEventListener('mousemove', e => {
+        const msg = hitMessageAt(e);
+        const nid = msg ? msg.id : null;
+        if (nid !== hoveredMsgId) {
+            hoveredMsgId = nid;
+            msgHoverHint.textContent = msg
+                ? (msg.is_current_user ? 'Click to edit or delete your message' : `Click to insert a message above ${msg.user_email}`)
+                : "Click your message on the screen above to edit/delete · Click another user's message to insert above it";
+            renderMessagesCanvas();
+        }
+    });
+    msgCanvas.addEventListener('mouseleave', () => {
+        hoveredMsgId = null;
+        renderMessagesCanvas();
+    });
+    msgCanvas.addEventListener('click', e => {
+        const msg = hitMessageAt(e);
+        if (msg) setMsgEditorMode(msg.is_current_user ? 'edit' : 'insert_before', msg);
+        else if (editorMode !== 'append') setMsgEditorMode('append');
+        else messageInput.focus();
+    });
+
+    async function saveMessageAction() {
+        if (msgBusy) return;
+        const text = messageInput.value.trim();
+
+        if (editorMode === 'edit' && targetMsgId !== null) {
+            msgBusy = true;
+            try {
+                const resp = await fetch(`/api/messages/${targetMsgId}`, {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ message: text }),
+                });
+                const d = await resp.json().catch(() => ({}));
+                if (resp.ok) {
+                    boardMessages = d.messages || [];
+                    flashFeedback(ctxSaveFeedback, d.action === 'deleted' ? 'Message deleted!' : 'Message updated!');
+                    setMsgEditorMode('append');
+                } else {
+                    flashFeedback(ctxSaveFeedback, d.error || 'Failed to save.', true);
+                }
+            } finally { msgBusy = false; }
+            return;
+        }
+
+        if (!text) return;
+        msgBusy = true;
+        try {
+            const payload = { board_id: BOARD_ID, message: text };
+            if (editorMode === 'insert_before' && targetMsgId !== null) payload.insert_before_id = targetMsgId;
+            const resp = await fetch('/api/messages', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload),
+            });
+            const d = await resp.json().catch(() => ({}));
+            if (resp.ok) {
+                boardMessages = d.messages || [];
+                flashFeedback(ctxSaveFeedback, editorMode === 'insert_before' ? 'Message inserted!' : 'Message sent!');
+                setMsgEditorMode('append');
+            } else {
+                flashFeedback(ctxSaveFeedback, d.error || 'Failed to add message.', true);
+            }
+        } finally { msgBusy = false; }
+    }
+
+    async function deleteMessageAction() {
+        if (msgBusy || editorMode !== 'edit' || targetMsgId === null) return;
+        msgBusy = true;
+        try {
+            const resp = await fetch(`/api/messages/${targetMsgId}`, { method: 'DELETE' });
+            const d = await resp.json().catch(() => ({}));
+            if (resp.ok) {
+                boardMessages = d.messages || [];
+                flashFeedback(ctxSaveFeedback, 'Message deleted!');
+                setMsgEditorMode('append');
+            }
+        } finally { msgBusy = false; }
+    }
+
+    messageInput.addEventListener('focus', () => { ledBezel.classList.add('editor-focused'); cursorVisible = true; renderMessagesCanvas(); });
+    messageInput.addEventListener('blur', () => { ledBezel.classList.remove('editor-focused'); renderMessagesCanvas(); });
+    messageInput.addEventListener('input', () => { manualMsgPage = false; cursorVisible = true; renderMessagesCanvas(); });
+    messageInput.addEventListener('keydown', e => {
+        if (e.key === 'Enter') { e.preventDefault(); saveMessageAction(); }
+        else if (e.key === 'Escape') { e.preventDefault(); setMsgEditorMode('append'); }
+    });
+
+    msgSaveBtn.addEventListener('click', saveMessageAction);
+    msgDeleteBtn.addEventListener('click', deleteMessageAction);
+    msgCancelBtn.addEventListener('click', () => setMsgEditorMode('append'));
+    colourInput.addEventListener('input', renderMessagesCanvas);
+
+    document.getElementById('saveColourBtn').addEventListener('click', async () => {
+        const resp = await fetch('/api/user/colour', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ colour: colourInput.value }),
+        });
+        if (resp.ok) flashFeedback(ctxSaveFeedback, 'Colour updated!');
+        else flashFeedback(ctxSaveFeedback, 'Failed to update colour.', true);
+    });
+
+    prevMsgPageBtn.addEventListener('click', () => { manualMsgPage = true; msgPage = Math.max(0, msgPage - 1); renderMessagesCanvas(); });
+    nextMsgPageBtn.addEventListener('click', () => { manualMsgPage = true; msgPage = Math.min(msgTotalPages - 1, msgPage + 1); renderMessagesCanvas(); });
+
+    setInterval(() => {
+        if (document.activeElement === messageInput) {
+            cursorVisible = !cursorVisible;
+            renderMessagesCanvas();
+        }
+    }, 530);
+
+    // Initialize contextual UI for current board mode
+    syncContextualUI(activeMode);
+</script>
+{% endraw %}
+{% endblock %}
