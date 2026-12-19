@@ -48,6 +48,52 @@ def load_settings(board_id):
             }
 
 
+def _get_ordered_messages(board_id: str):
+    """Return (device, list_of_Message) ordered by device.settings['message_order']."""
+    device = Device.query.filter_by(board_id=board_id).first()
+    raw_messages = Message.query.filter_by(board_id=board_id).order_by(Message.id.asc()).all()
+    if not device or not raw_messages:
+        return device, raw_messages
+
+    order = (device.settings or {}).get("message_order") or []
+    by_id = {m.id: m for m in raw_messages}
+    ordered = []
+    seen = set()
+
+    for mid in order:
+        if mid in by_id and mid not in seen:
+            ordered.append(by_id[mid])
+            seen.add(mid)
+
+    for m in raw_messages:
+        if m.id not in seen:
+            ordered.append(m)
+
+    return device, ordered
+
+
+def _save_message_order(device: Device, ordered_ids: list[int]) -> None:
+    if not device:
+        return
+    new_settings = dict(device.settings or {})
+    new_settings["message_order"] = ordered_ids
+    device.settings = new_settings
+
+
+def _serialize_board_messages(board_id: str, viewer_user_id: int | None = None) -> list[dict]:
+    _, ordered = _get_ordered_messages(board_id)
+    return [
+        {
+            "id": m.id,
+            "text": m.message or "",
+            "colour": m.user.colour,
+            "user_email": m.user.email,
+            "is_current_user": (viewer_user_id is not None and m.user_id == viewer_user_id),
+        }
+        for m in ordered
+    ]
+
+
 def convertStationCode(code):
     return stations.get(code, "Unknown")
 
@@ -217,34 +263,131 @@ def messages():
     links = UserDeviceLink.query.filter_by(user_id=current_user.id).all()
     devices = [link.device for link in links]
 
-    # Get messages for each linked device
-    messages_by_device = {}
+    # Get messages for each linked device in exact board display order
     messages_json_by_board = {}
     for device in devices:
-        device_messages = Message.query.filter_by(board_id=device.board_id).order_by(Message.id.desc()).all()
-        for message in device_messages:
-            user_colour = message.user.colour
-            message.text_bg = get_contrast_background(user_colour)
-        messages_by_device[device] = device_messages
-
-        # Chronological order (matches /get_messages/<board_id> on the real LED board)
-        messages_json_by_board[device.board_id] = [
-            {
-                "id": m.id,
-                "text": m.message or "",
-                "colour": m.user.colour,
-                "user_email": m.user.email,
-                "is_current_user": m.user_id == current_user.id,
-            }
-            for m in reversed(device_messages)
-        ]
+        messages_json_by_board[device.board_id] = _serialize_board_messages(device.board_id, current_user.id)
 
     return render_template(
         "messages.html",
-        messages_by_device=messages_by_device,
         messages_json_by_board=messages_json_by_board,
         devices=devices,
     )
+
+
+@main.route("/api/messages", methods=["POST"])
+@login_required
+def api_create_message():
+    data = request.get_json(silent=True) or {}
+    board_id = (data.get("board_id") or "").strip()
+    text = (data.get("message") or "").strip()
+    insert_before_id = data.get("insert_before_id")
+
+    if not board_id or not text:
+        return jsonify({"error": "Board and message text are required."}), 400
+
+    device, ordered = _get_ordered_messages(board_id)
+    if not device:
+        return jsonify({"error": "Board not found."}), 404
+
+    link = UserDeviceLink.query.filter_by(user_id=current_user.id, device_id=device.id).first()
+    if not link and not is_admin_user(current_user):
+        return jsonify({"error": "Forbidden"}), 403
+
+    msg = Message(user_id=current_user.id, board_id=board_id, message=text)
+    db.session.add(msg)
+    db.session.flush()  # assign msg.id before updating order
+
+    ordered_ids = [m.id for m in ordered]
+    if insert_before_id is not None:
+        try:
+            target_id = int(insert_before_id)
+            idx = ordered_ids.index(target_id)
+            ordered_ids.insert(idx, msg.id)
+        except (TypeError, ValueError):
+            ordered_ids.append(msg.id)
+    else:
+        ordered_ids.append(msg.id)
+
+    _save_message_order(device, ordered_ids)
+    db.session.commit()
+
+    try:
+        _mqtt_publish(f"boards/{board_id}/message", json.dumps({"message": text}))
+    except Exception as exc:
+        print(f"MQTT create message notify failed: {exc}")
+
+    return jsonify({
+        "ok": True,
+        "id": msg.id,
+        "messages": _serialize_board_messages(board_id, current_user.id),
+    }), 201
+
+
+@main.route("/api/messages/<int:message_id>", methods=["PUT"])
+@login_required
+def api_update_message(message_id):
+    msg = Message.query.get_or_404(message_id)
+    if msg.user_id != current_user.id:
+        return jsonify({"error": "You can only edit your own messages."}), 403
+
+    data = request.get_json(silent=True) or {}
+    new_text = (data.get("message") or "").strip()
+    board_id = msg.board_id
+    device, ordered = _get_ordered_messages(board_id)
+
+    if not new_text:
+        # Empty text deletes the message and shifts remaining messages up
+        ordered_ids = [m.id for m in ordered if m.id != message_id]
+        db.session.delete(msg)
+        if device:
+            _save_message_order(device, ordered_ids)
+        db.session.commit()
+        action = "deleted"
+        payload = {"delete": message_id}
+    else:
+        msg.message = new_text
+        db.session.commit()
+        action = "updated"
+        payload = {"update": message_id, "message": new_text}
+
+    try:
+        _mqtt_publish(f"boards/{board_id}/message", json.dumps(payload))
+    except Exception as exc:
+        print(f"MQTT {action} message notify failed: {exc}")
+
+    return jsonify({
+        "ok": True,
+        "action": action,
+        "messages": _serialize_board_messages(board_id, current_user.id),
+    }), 200
+
+
+@main.route("/api/messages/<int:message_id>", methods=["DELETE"])
+@login_required
+def api_delete_message_api(message_id):
+    msg = Message.query.get_or_404(message_id)
+    if msg.user_id != current_user.id:
+        return jsonify({"error": "You can only delete your own messages."}), 403
+
+    board_id = msg.board_id
+    device, ordered = _get_ordered_messages(board_id)
+    ordered_ids = [m.id for m in ordered if m.id != message_id]
+
+    db.session.delete(msg)
+    if device:
+        _save_message_order(device, ordered_ids)
+    db.session.commit()
+
+    try:
+        _mqtt_publish(f"boards/{board_id}/message", json.dumps({"delete": message_id}))
+    except Exception as exc:
+        print(f"MQTT delete message notify failed: {exc}")
+
+    return jsonify({
+        "ok": True,
+        "messages": _serialize_board_messages(board_id, current_user.id),
+    }), 200
 
 
 @main.route("/messages/delete/<int:message_id>", methods=["POST"])
@@ -277,8 +420,8 @@ def delete_message(message_id):
 
 @main.route("/get_messages/<board_id>")
 def get_messages(board_id):
-    messages = Message.query.filter_by(board_id=board_id).all()
-    return jsonify({"messages": [{"text": message.message, "colour": message.user.colour} for message in messages]})
+    _, ordered = _get_ordered_messages(board_id)
+    return jsonify({"messages": [{"text": message.message, "colour": message.user.colour} for message in ordered]})
 
 
 @main.route('/link-device', methods=['GET', 'POST'])
