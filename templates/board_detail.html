@@ -44,6 +44,26 @@
     .led-screen canvas {
         cursor: text;
     }
+    .led-hidden-input {
+        position: absolute;
+        top: 40%;
+        left: 50%;
+        width: 1px;
+        height: 1px;
+        opacity: 0;
+        border: 0;
+        padding: 0;
+        margin: 0;
+        pointer-events: none;
+    }
+    .msg-swatch {
+        width: 22px;
+        height: 22px;
+        border-radius: 4px;
+        border: 1px solid rgba(0, 0, 0, 0.3);
+        cursor: pointer;
+        padding: 0;
+    }
     .led-grid-overlay {
         position: absolute;
         inset: 0;
@@ -131,9 +151,18 @@
 
                             <!-- Interactive 4x6 LED Canvas Editor (active when on Messages page) -->
                             <canvas id="ledMessageCanvas" width="96" height="48" class="d-none"></canvas>
+                            <input type="text" id="messageInput" class="led-hidden-input" autocomplete="off" aria-label="Type message directly onto LED board">
 
                             <div class="led-grid-overlay"></div>
                         </div>
+                    </div>
+
+                    <!-- Subtle 1-line hint directly under screen (no form box, no save button) -->
+                    <div id="msgInlineBar" class="d-none justify-content-between align-items-center flex-wrap gap-2 mb-3">
+                        <span class="small text-muted" id="msgHoverHint">
+                            Click the screen &amp; type &middot; Auto-saves live &middot; Backspace all to delete &middot; <strong>Enter</strong> for new line
+                        </span>
+                        <span class="small text-muted" id="msgAutoSaveStatus"></span>
                     </div>
 
                     <!-- Physical Button Controls -->
@@ -168,35 +197,23 @@
                     <span class="small text-success" id="contextSaveFeedback"></span>
                 </div>
                 <div class="card-body">
-                    <!-- 1. MESSAGES PAGE CONTROLS -->
+                    <!-- 1. MESSAGES PAGE SETTINGS (Per-Message Colour) -->
                     <div id="ctxMessages" class="d-none">
-                        <div class="small text-muted mb-2" id="msgHoverHint">
-                            Click your message on the screen above to edit/delete &middot; Click another user's message to insert above it
-                        </div>
-                        <div class="row g-2 align-items-center mb-3">
-                            <div class="col">
-                                <input
-                                    type="text"
-                                    id="messageInput"
-                                    class="form-control"
-                                    placeholder="Type directly onto the board and press Enter..."
-                                    autocomplete="off"
-                                >
-                            </div>
-                            <div class="col-auto d-flex gap-2">
-                                <button type="button" class="btn btn-primary" id="msgSaveBtn">Add</button>
-                                <button type="button" class="btn btn-outline-danger d-none" id="msgDeleteBtn">Delete</button>
-                                <button type="button" class="btn btn-outline-secondary d-none" id="msgCancelBtn">Cancel</button>
+                        <div class="d-flex align-items-center gap-2 flex-wrap">
+                            <label for="userColourInput" class="form-label mb-0 small text-muted"><strong id="colourPickerLabel">Message colour:</strong></label>
+                            <input type="color" id="userColourInput" value="{{ current_user.colour }}" class="form-control form-control-color">
+                            <div class="d-flex align-items-center gap-1 flex-wrap" id="msgColourSwatches">
+                                <button type="button" class="msg-swatch" data-colour="#f67319" style="background:#f67319;" title="Orange"></button>
+                                <button type="button" class="msg-swatch" data-colour="#06ea31" style="background:#06ea31;" title="Green"></button>
+                                <button type="button" class="msg-swatch" data-colour="#21e3fd" style="background:#21e3fd;" title="Cyan"></button>
+                                <button type="button" class="msg-swatch" data-colour="#fcee46" style="background:#fcee46;" title="Yellow"></button>
+                                <button type="button" class="msg-swatch" data-colour="#fd4822" style="background:#fd4822;" title="Red"></button>
+                                <button type="button" class="msg-swatch" data-colour="#ffffff" style="background:#ffffff;" title="White"></button>
+                                <button type="button" class="msg-swatch" data-colour="#a855f7" style="background:#a855f7;" title="Purple"></button>
+                                <button type="button" class="msg-swatch" data-colour="#ec4899" style="background:#ec4899;" title="Pink"></button>
                             </div>
                         </div>
-                        <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 pt-2 border-top">
-                            <div class="d-flex align-items-center gap-2">
-                                <label for="userColourInput" class="form-label mb-0 small text-muted"><strong>Your message colour:</strong></label>
-                                <input type="color" id="userColourInput" value="{{ current_user.colour }}" class="form-control form-control-color">
-                                <button type="button" class="btn btn-sm btn-outline-primary" id="saveColourBtn">Save Colour</button>
-                            </div>
-                            <span class="small text-muted" id="msgCharCount">0 chars</span>
-                        </div>
+                        <div class="form-text mt-1">Each message has its own colour — pick a colour before typing or click one of your messages to recolour it.</div>
                     </div>
 
                     <!-- 2. METRO PAGE SETTINGS -->
@@ -283,8 +300,43 @@
             </div>
         </div>
 
-        <!-- RIGHT COLUMN: Choose Enabled Pages & Order for This Board -->
+        <!-- RIGHT COLUMN: Display Hardware + Choose Enabled Pages & Order -->
         <div class="col-12 col-lg-5">
+            <div class="card shadow-sm mb-4">
+                <div class="card-header d-flex justify-content-between align-items-center">
+                    <strong>Display Hardware</strong>
+                    <span class="small text-success" id="hardwareSaveFeedback"></span>
+                </div>
+                <div class="card-body">
+                    <div class="mb-3">
+                        <div class="d-flex justify-content-between align-items-center mb-1">
+                            <label for="boardBrightnessRange" class="form-label mb-0">Board Brightness</label>
+                            <span class="badge bg-secondary" id="brightnessValueBadge">{{ settings.brightness }}%</span>
+                        </div>
+                        <input
+                            type="range"
+                            class="form-range"
+                            id="boardBrightnessRange"
+                            min="5"
+                            max="100"
+                            step="5"
+                            value="{{ settings.brightness }}"
+                        >
+                    </div>
+                    <div class="form-check form-switch mb-0">
+                        <input
+                            class="form-check-input"
+                            type="checkbox"
+                            id="flip180Toggle"
+                            {% if settings.flip_180 %}checked{% endif %}
+                        >
+                        <label class="form-check-label" for="flip180Toggle">
+                            Flip display 180&deg; <span class="text-muted small">(upside-down mount)</span>
+                        </label>
+                    </div>
+                </div>
+            </div>
+
             <div class="card shadow-sm">
                 <div class="card-header d-flex justify-content-between align-items-center">
                     <strong>Pages on This Board</strong>
@@ -348,6 +400,7 @@
     const ledBezel = document.getElementById('ledBezel');
     const screenHeaderTitle = document.getElementById('screenHeaderTitle');
     const msgPageNav = document.getElementById('msgPageNav');
+    const msgInlineBar = document.getElementById('msgInlineBar');
     const activeModeBadge = document.getElementById('activeModeBadge');
     const liveStatusEl = document.getElementById('liveStatusIndicator');
     const pagePillsContainer = document.getElementById('pagePillsContainer');
@@ -450,8 +503,10 @@
         msgCanvas.classList.toggle('d-none', !isMsgMode);
         msgPageNav.classList.toggle('d-none', !isMsgMode);
         msgPageNav.classList.toggle('d-flex', isMsgMode);
+        msgInlineBar.classList.toggle('d-none', !isMsgMode);
+        msgInlineBar.classList.toggle('d-flex', isMsgMode);
         screenHeaderTitle.textContent = isMsgMode
-            ? 'Interactive Messages Screen (Click lines to edit or insert)'
+            ? 'Interactive Messages Screen (Click & type directly on the screen)'
             : `Live Board Screen — ${caps.label || activeMode}`;
 
         if (isMsgMode) {
@@ -578,6 +633,30 @@
         }
     });
 
+    // Display hardware controls (Brightness & Flip 180°)
+    const brightnessRange = document.getElementById('boardBrightnessRange');
+    const brightnessBadge = document.getElementById('brightnessValueBadge');
+    const flip180Toggle = document.getElementById('flip180Toggle');
+    const hardwareFeedback = document.getElementById('hardwareSaveFeedback');
+
+    brightnessRange.addEventListener('input', () => {
+        brightnessBadge.textContent = `${brightnessRange.value}%`;
+    });
+    brightnessRange.addEventListener('change', () => {
+        savePartialSettings(
+            { brightness: parseInt(brightnessRange.value, 10) },
+            hardwareFeedback,
+            `Brightness set to ${brightnessRange.value}%`
+        );
+    });
+    flip180Toggle.addEventListener('change', () => {
+        savePartialSettings(
+            { flip_180: flip180Toggle.checked },
+            hardwareFeedback,
+            flip180Toggle.checked ? 'Flipped 180°' : 'Normal orientation'
+        );
+    });
+
     document.getElementById('saveMetroBtn').addEventListener('click', () => {
         const payload = BOARD_SIZE === 'small'
             ? { station: document.getElementById('metroStationSingle').value }
@@ -645,18 +724,15 @@
         }
     });
 
-    // --- INTERACTIVE 4x6 MESSAGES CANVAS EDITOR ---
+    // --- INTERACTIVE 4x6 AUTO-SAVING MESSAGES CANVAS EDITOR ---
     const messageInput = document.getElementById('messageInput');
     const colourInput = document.getElementById('userColourInput');
     const msgModeBadge = document.getElementById('msgEditorModeBadge');
     const msgHoverHint = document.getElementById('msgHoverHint');
-    const msgSaveBtn = document.getElementById('msgSaveBtn');
-    const msgDeleteBtn = document.getElementById('msgDeleteBtn');
-    const msgCancelBtn = document.getElementById('msgCancelBtn');
+    const msgAutoSaveStatus = document.getElementById('msgAutoSaveStatus');
     const prevMsgPageBtn = document.getElementById('prevMsgPage');
     const nextMsgPageBtn = document.getElementById('nextMsgPage');
     const msgPageLabel = document.getElementById('msgPageLabel');
-    const msgCharCount = document.getElementById('msgCharCount');
 
     let font4x6 = null;
     let msgPage = 0;
@@ -665,77 +741,75 @@
     let manualMsgPage = false;
     let hoveredMsgId = null;
     let editorMode = 'append'; // 'append' | 'insert_before' | 'edit'
-    let targetMsgId = null;
+    let activeMsgId = null;    // DB id of the message currently being edited
+    let insertBeforeId = null; // DB id to insert above when creating a new message
+    let draftColour = colourInput.value || PRIMARY_COLOUR;
     let renderedLineMeta = [];
-    let msgBusy = false;
+
+    let autoSaveTimer = null;
+    let isDirty = false;
+    let saveInFlight = false;
+    let saveQueued = false;
 
     fetch('/static/font_4x6.json')
         .then(r => r.json())
         .then(d => { font4x6 = d; renderMessagesCanvas(); })
         .catch(() => renderMessagesCanvas());
 
-    function setMsgEditorMode(mode, msg = null) {
-        editorMode = mode;
-        targetMsgId = msg ? msg.id : null;
-        manualMsgPage = false;
+    function setSaveStatus(text, isErr = false) {
+        if (!msgAutoSaveStatus) return;
+        msgAutoSaveStatus.textContent = text;
+        msgAutoSaveStatus.className = isErr ? 'small text-danger' : 'small text-muted';
+    }
 
+    function setMsgEditorMode(mode, msg = null) {
+        manualMsgPage = false;
         if (mode === 'edit' && msg) {
+            editorMode = 'edit';
+            activeMsgId = msg.id;
+            insertBeforeId = null;
             messageInput.value = msg.text;
-            msgModeBadge.textContent = 'Editing your message';
+            draftColour = msg.colour || draftColour;
+            colourInput.value = draftColour;
+            msgModeBadge.textContent = 'Editing message';
             msgModeBadge.className = 'badge bg-primary';
-            msgSaveBtn.textContent = 'Save';
-            msgDeleteBtn.classList.remove('d-none');
-            msgCancelBtn.classList.remove('d-none');
-            messageInput.placeholder = 'Edit message (clear & press Enter to delete)...';
         } else if (mode === 'insert_before' && msg) {
+            editorMode = 'insert_before';
+            activeMsgId = null;
+            insertBeforeId = msg.id;
             messageInput.value = '';
             msgModeBadge.textContent = `Inserting above ${msg.user_email}`;
             msgModeBadge.className = 'badge bg-warning text-dark';
-            msgSaveBtn.textContent = 'Insert';
-            msgDeleteBtn.classList.add('d-none');
-            msgCancelBtn.classList.remove('d-none');
-            messageInput.placeholder = `Type message to insert above ${msg.user_email}...`;
         } else {
             editorMode = 'append';
-            targetMsgId = null;
+            activeMsgId = null;
+            insertBeforeId = null;
             messageInput.value = '';
-            msgModeBadge.textContent = 'New message at bottom';
+            msgModeBadge.textContent = 'New message';
             msgModeBadge.className = 'badge bg-secondary';
-            msgSaveBtn.textContent = 'Add';
-            msgDeleteBtn.classList.add('d-none');
-            msgCancelBtn.classList.add('d-none');
-            messageInput.placeholder = 'Type directly onto the board and press Enter...';
         }
+        isDirty = false;
         cursorVisible = true;
-        messageInput.focus();
+        messageInput.focus({ preventScroll: true });
         renderMessagesCanvas();
     }
 
     function buildWorkingMessages() {
-        const userCol = colourInput.value || PRIMARY_COLOUR;
         const draft = messageInput.value;
         const list = [];
 
         for (const m of boardMessages) {
-            const base = {
-                id: m.id,
-                text: m.text,
-                colour: m.is_current_user ? userCol : m.colour,
-                user_email: m.user_email,
-                is_current_user: m.is_current_user,
-                isDraft: false,
-            };
-            if (editorMode === 'insert_before' && m.id === targetMsgId) {
-                list.push({ id: null, text: draft, colour: userCol, is_current_user: true, isDraft: true });
+            if (editorMode === 'insert_before' && m.id === insertBeforeId) {
+                list.push({ id: null, text: draft, colour: draftColour, is_current_user: true, isDraft: true });
             }
-            if (editorMode === 'edit' && m.id === targetMsgId) {
-                list.push({ ...base, text: draft, isDraft: true });
+            if (editorMode === 'edit' && m.id === activeMsgId) {
+                list.push({ ...m, text: draft, colour: draftColour, isDraft: true });
             } else {
-                list.push(base);
+                list.push({ ...m, isDraft: false });
             }
         }
         if (editorMode === 'append') {
-            list.push({ id: null, text: draft, colour: userCol, is_current_user: true, isDraft: true });
+            list.push({ id: null, text: draft, colour: draftColour, is_current_user: true, isDraft: true });
         }
         return list;
     }
@@ -819,7 +893,6 @@
         msgCtx.fillStyle = '#000000';
         msgCtx.fillRect(0, 0, 96, 48);
 
-        const userCol = colourInput.value || PRIMARY_COLOUR;
         const draft = messageInput.value;
         const allLines = wrapMessagesList(buildWorkingMessages());
         msgTotalPages = Math.max(1, Math.ceil(allLines.length / LINES_PER_PAGE));
@@ -850,7 +923,7 @@
             const endX = drawMsgText(line.text, 0, y, line.colour);
             if (line.endsDraft && cursorVisible && document.activeElement === messageInput) {
                 const cx = Math.min(94, endX + (line.text.length > 0 && draft.endsWith(' ') ? 3 : 0));
-                msgCtx.fillStyle = userCol;
+                msgCtx.fillStyle = draftColour;
                 msgCtx.fillRect(cx, y, 2, 5);
             }
         }
@@ -862,7 +935,6 @@
         msgPageLabel.textContent = `${msgPage + 1}/${msgTotalPages}`;
         prevMsgPageBtn.disabled = msgPage === 0;
         nextMsgPageBtn.disabled = msgPage >= msgTotalPages - 1;
-        msgCharCount.textContent = `${draft.length} char${draft.length === 1 ? '' : 's'}`;
     }
 
     function hitMessageAt(e) {
@@ -874,14 +946,108 @@
         return boardMessages.find(m => m.id === meta.msgId) || null;
     }
 
+    async function flushAutoSave() {
+        if (autoSaveTimer) {
+            clearTimeout(autoSaveTimer);
+            autoSaveTimer = null;
+        }
+        if (!isDirty) return;
+        if (saveInFlight) {
+            saveQueued = true;
+            return;
+        }
+
+        const snapshotText = messageInput.value.trim();
+        const snapshotColour = draftColour;
+        isDirty = false;
+
+        // Nothing created yet and draft is blank -> nothing to save
+        if (activeMsgId === null && !snapshotText) {
+            return;
+        }
+
+        saveInFlight = true;
+        setSaveStatus('Saving...');
+
+        try {
+            if (activeMsgId === null) {
+                const payload = { board_id: BOARD_ID, message: snapshotText, colour: snapshotColour };
+                if (editorMode === 'insert_before' && insertBeforeId !== null) {
+                    payload.insert_before_id = insertBeforeId;
+                }
+                const resp = await fetch('/api/messages', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload),
+                });
+                const d = await resp.json().catch(() => ({}));
+                if (resp.ok && d.id) {
+                    boardMessages = d.messages || boardMessages;
+                    // Seamlessly transition this live draft into editing the newly created DB row
+                    activeMsgId = d.id;
+                    editorMode = 'edit';
+                    insertBeforeId = null;
+                    msgModeBadge.textContent = 'Editing message';
+                    msgModeBadge.className = 'badge bg-primary';
+                    setSaveStatus('Saved');
+                } else {
+                    setSaveStatus(d.error || 'Save failed', true);
+                }
+            } else {
+                const editingId = activeMsgId;
+                const resp = await fetch(`/api/messages/${editingId}`, {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ message: snapshotText, colour: snapshotColour }),
+                });
+                const d = await resp.json().catch(() => ({}));
+                if (resp.ok) {
+                    boardMessages = d.messages || boardMessages;
+                    if (d.action === 'deleted') {
+                        // Whole message was deleted -> shift up & reset cursor cleanly
+                        if (activeMsgId === editingId && !messageInput.value.trim()) {
+                            activeMsgId = null;
+                            editorMode = 'append';
+                            msgModeBadge.textContent = 'New message';
+                            msgModeBadge.className = 'badge bg-secondary';
+                        }
+                        setSaveStatus('Deleted');
+                    } else {
+                        setSaveStatus('Saved');
+                    }
+                    renderMessagesCanvas();
+                } else {
+                    setSaveStatus(d.error || 'Save failed', true);
+                }
+            }
+        } catch (_) {
+            setSaveStatus('Network error', true);
+        } finally {
+            saveInFlight = false;
+            if (saveQueued || isDirty) {
+                saveQueued = false;
+                flushAutoSave();
+            }
+        }
+    }
+
+    function scheduleAutoSave(delay = 380) {
+        isDirty = true;
+        setSaveStatus('Typing...');
+        if (autoSaveTimer) clearTimeout(autoSaveTimer);
+        autoSaveTimer = setTimeout(flushAutoSave, delay);
+    }
+
     msgCanvas.addEventListener('mousemove', e => {
         const msg = hitMessageAt(e);
         const nid = msg ? msg.id : null;
         if (nid !== hoveredMsgId) {
             hoveredMsgId = nid;
             msgHoverHint.textContent = msg
-                ? (msg.is_current_user ? 'Click to edit or delete your message' : `Click to insert a message above ${msg.user_email}`)
-                : "Click your message on the screen above to edit/delete · Click another user's message to insert above it";
+                ? (msg.is_current_user
+                    ? 'Click to edit (backspace all to delete)'
+                    : `Click to insert a message above ${msg.user_email}`)
+                : 'Click the screen & type · Auto-saves live · Backspace all to delete · Enter for new line';
             renderMessagesCanvas();
         }
     });
@@ -889,93 +1055,65 @@
         hoveredMsgId = null;
         renderMessagesCanvas();
     });
-    msgCanvas.addEventListener('click', e => {
+    msgCanvas.addEventListener('click', async e => {
         const msg = hitMessageAt(e);
-        if (msg) setMsgEditorMode(msg.is_current_user ? 'edit' : 'insert_before', msg);
-        else if (editorMode !== 'append') setMsgEditorMode('append');
-        else messageInput.focus();
-    });
-
-    async function saveMessageAction() {
-        if (msgBusy) return;
-        const text = messageInput.value.trim();
-
-        if (editorMode === 'edit' && targetMsgId !== null) {
-            msgBusy = true;
-            try {
-                const resp = await fetch(`/api/messages/${targetMsgId}`, {
-                    method: 'PUT',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ message: text }),
-                });
-                const d = await resp.json().catch(() => ({}));
-                if (resp.ok) {
-                    boardMessages = d.messages || [];
-                    flashFeedback(ctxSaveFeedback, d.action === 'deleted' ? 'Message deleted!' : 'Message updated!');
-                    setMsgEditorMode('append');
-                } else {
-                    flashFeedback(ctxSaveFeedback, d.error || 'Failed to save.', true);
-                }
-            } finally { msgBusy = false; }
-            return;
+        await flushAutoSave();
+        if (msg) {
+            setMsgEditorMode(msg.is_current_user ? 'edit' : 'insert_before', msg);
+        } else if (editorMode !== 'append' || activeMsgId !== null) {
+            setMsgEditorMode('append');
+        } else {
+            messageInput.focus({ preventScroll: true });
         }
-
-        if (!text) return;
-        msgBusy = true;
-        try {
-            const payload = { board_id: BOARD_ID, message: text };
-            if (editorMode === 'insert_before' && targetMsgId !== null) payload.insert_before_id = targetMsgId;
-            const resp = await fetch('/api/messages', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(payload),
-            });
-            const d = await resp.json().catch(() => ({}));
-            if (resp.ok) {
-                boardMessages = d.messages || [];
-                flashFeedback(ctxSaveFeedback, editorMode === 'insert_before' ? 'Message inserted!' : 'Message sent!');
-                setMsgEditorMode('append');
-            } else {
-                flashFeedback(ctxSaveFeedback, d.error || 'Failed to add message.', true);
-            }
-        } finally { msgBusy = false; }
-    }
-
-    async function deleteMessageAction() {
-        if (msgBusy || editorMode !== 'edit' || targetMsgId === null) return;
-        msgBusy = true;
-        try {
-            const resp = await fetch(`/api/messages/${targetMsgId}`, { method: 'DELETE' });
-            const d = await resp.json().catch(() => ({}));
-            if (resp.ok) {
-                boardMessages = d.messages || [];
-                flashFeedback(ctxSaveFeedback, 'Message deleted!');
-                setMsgEditorMode('append');
-            }
-        } finally { msgBusy = false; }
-    }
+    });
 
     messageInput.addEventListener('focus', () => { ledBezel.classList.add('editor-focused'); cursorVisible = true; renderMessagesCanvas(); });
-    messageInput.addEventListener('blur', () => { ledBezel.classList.remove('editor-focused'); renderMessagesCanvas(); });
-    messageInput.addEventListener('input', () => { manualMsgPage = false; cursorVisible = true; renderMessagesCanvas(); });
-    messageInput.addEventListener('keydown', e => {
-        if (e.key === 'Enter') { e.preventDefault(); saveMessageAction(); }
-        else if (e.key === 'Escape') { e.preventDefault(); setMsgEditorMode('append'); }
+    messageInput.addEventListener('blur', () => {
+        ledBezel.classList.remove('editor-focused');
+        flushAutoSave();
+        renderMessagesCanvas();
+    });
+    messageInput.addEventListener('input', () => {
+        manualMsgPage = false;
+        cursorVisible = true;
+        renderMessagesCanvas();
+        scheduleAutoSave();
+    });
+    messageInput.addEventListener('keydown', async e => {
+        if (e.key === 'Enter') {
+            e.preventDefault();
+            const prevActiveId = activeMsgId;
+            await flushAutoSave();
+            // Start a new blank message right underneath the one just finished (or at bottom)
+            const finishedId = activeMsgId || prevActiveId;
+            if (finishedId !== null) {
+                const idx = boardMessages.findIndex(m => m.id === finishedId);
+                if (idx >= 0 && idx + 1 < boardMessages.length) {
+                    setMsgEditorMode('insert_before', boardMessages[idx + 1]);
+                    return;
+                }
+            }
+            setMsgEditorMode('append');
+        } else if (e.key === 'Escape') {
+            e.preventDefault();
+            await flushAutoSave();
+            setMsgEditorMode('append');
+        }
     });
 
-    msgSaveBtn.addEventListener('click', saveMessageAction);
-    msgDeleteBtn.addEventListener('click', deleteMessageAction);
-    msgCancelBtn.addEventListener('click', () => setMsgEditorMode('append'));
-    colourInput.addEventListener('input', renderMessagesCanvas);
+    function applySelectedColour(newCol) {
+        draftColour = newCol;
+        colourInput.value = newCol;
+        renderMessagesCanvas();
+        if (activeMsgId !== null || messageInput.value.trim()) {
+            scheduleAutoSave(150);
+        }
+        messageInput.focus({ preventScroll: true });
+    }
 
-    document.getElementById('saveColourBtn').addEventListener('click', async () => {
-        const resp = await fetch('/api/user/colour', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ colour: colourInput.value }),
-        });
-        if (resp.ok) flashFeedback(ctxSaveFeedback, 'Colour updated!');
-        else flashFeedback(ctxSaveFeedback, 'Failed to update colour.', true);
+    colourInput.addEventListener('input', () => applySelectedColour(colourInput.value));
+    document.querySelectorAll('.msg-swatch').forEach(btn => {
+        btn.addEventListener('click', () => applySelectedColour(btn.dataset.colour));
     });
 
     prevMsgPageBtn.addEventListener('click', () => { manualMsgPage = true; msgPage = Math.max(0, msgPage - 1); renderMessagesCanvas(); });

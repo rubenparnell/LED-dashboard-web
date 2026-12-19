@@ -51,7 +51,11 @@ def _load_board_context(board_id: str):
         if m.id not in seen:
             ordered.append(m)
 
-    msg_dicts = [{"text": m.message or "", "colour": m.user.colour} for m in ordered]
+    colours_map = settings.get("message_colours") if isinstance(settings.get("message_colours"), dict) else {}
+    msg_dicts = [
+        {"text": m.message or "", "colour": colours_map.get(str(m.id)) or m.user.colour}
+        for m in ordered
+    ]
     return settings, msg_dicts
 
 

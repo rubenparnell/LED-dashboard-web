@@ -83,21 +83,45 @@ def _get_ordered_messages(board_id: str):
     return device, ordered
 
 
-def _save_message_order(device: Device, ordered_ids: list[int]) -> None:
+def _get_message_colour(device: Device | None, msg: Message) -> str:
+    if device and isinstance(device.settings, dict):
+        colours = device.settings.get("message_colours")
+        if isinstance(colours, dict):
+            col = colours.get(str(msg.id))
+            if isinstance(col, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", col):
+                return col
+    return msg.user.colour
+
+
+def _save_message_meta(
+    device: Device,
+    ordered_ids: list[int] | None = None,
+    set_colour: tuple[int, str] | None = None,
+    remove_colour_id: int | None = None,
+) -> None:
     if not device:
         return
     new_settings = dict(device.settings or {})
-    new_settings["message_order"] = ordered_ids
+    if ordered_ids is not None:
+        new_settings["message_order"] = ordered_ids
+    colours = dict(new_settings.get("message_colours") or {})
+    if set_colour is not None:
+        mid, col = set_colour
+        if re.fullmatch(r"#[0-9a-fA-F]{6}", str(col or "")):
+            colours[str(mid)] = col
+    if remove_colour_id is not None:
+        colours.pop(str(remove_colour_id), None)
+    new_settings["message_colours"] = colours
     device.settings = new_settings
 
 
 def _serialize_board_messages(board_id: str, viewer_user_id: int | None = None) -> list[dict]:
-    _, ordered = _get_ordered_messages(board_id)
+    device, ordered = _get_ordered_messages(board_id)
     return [
         {
             "id": m.id,
             "text": m.message or "",
-            "colour": m.user.colour,
+            "colour": _get_message_colour(device, m),
             "user_email": m.user.email,
             "is_current_user": (viewer_user_id is not None and m.user_id == viewer_user_id),
         }
@@ -310,6 +334,11 @@ def board_detail(board_id):
     frame_info = shared_state.get_frame(board_id)
     current_mode = shared_state.get_mode(board_id) or (enabled_pages[0]["id"] if enabled_pages else "clock")
 
+    try:
+        brightness_val = max(0, min(100, int(raw_settings.get("brightness", 100))))
+    except (TypeError, ValueError):
+        brightness_val = 100
+
     view_settings = {
         "board_name": device.name or "",
         "station": raw_settings.get("station", "TYN"),
@@ -320,6 +349,8 @@ def board_detail(board_id):
         "lat": lat_val,
         "lon": lon_val,
         "forecast_hours": forecast_hours_list,
+        "brightness": brightness_val,
+        "flip_180": bool(raw_settings.get("flip_180", False)),
     }
 
     return render_template(
@@ -346,8 +377,10 @@ def api_update_board_settings(board_id):
 
     data = request.get_json(silent=True) or {}
     current_settings = dict(load_settings(board_id) or {})
-    if device.settings and "message_order" in device.settings:
-        current_settings["message_order"] = device.settings["message_order"]
+    if device.settings:
+        for meta_key in ("message_order", "message_colours"):
+            if meta_key in device.settings:
+                current_settings[meta_key] = device.settings[meta_key]
 
     if "board_name" in data:
         new_name = (str(data.get("board_name") or "").strip())[:128]
@@ -379,6 +412,15 @@ def api_update_board_settings(board_id):
                 return jsonify({"error": "Choose 4 different forecast hours."}), 400
             current_settings["forecast_hours"] = sorted(parsed)
 
+    if "brightness" in data and data["brightness"] is not None:
+        try:
+            current_settings["brightness"] = max(0, min(100, int(data["brightness"])))
+        except (TypeError, ValueError):
+            return jsonify({"error": "Invalid brightness value."}), 400
+
+    if "flip_180" in data and data["flip_180"] is not None:
+        current_settings["flip_180"] = bool(data["flip_180"])
+
     catalog = _get_custom_pages_manifest_dicts(enabled_only=True)
     if "pages" in data:
         raw_pages = data.get("pages") or []
@@ -390,7 +432,7 @@ def api_update_board_settings(board_id):
     db.session.commit()
 
     # Broadcast updated settings & re-render current board scene immediately
-    mqtt_settings = {k: v for k, v in current_settings.items() if k != "message_order"}
+    mqtt_settings = {k: v for k, v in current_settings.items() if k not in ("message_order", "message_colours")}
     try:
         _mqtt_publish(f"boards/{board_id}/settings", json.dumps(mqtt_settings))
     except Exception as exc:
@@ -488,6 +530,8 @@ def api_create_message():
     board_id = (data.get("board_id") or "").strip()
     text = (data.get("message") or "").strip()
     insert_before_id = data.get("insert_before_id")
+    raw_colour = str(data.get("colour") or "").strip()
+    colour = raw_colour if re.fullmatch(r"#[0-9a-fA-F]{6}", raw_colour) else current_user.colour
 
     if not board_id or not text:
         return jsonify({"error": "Board and message text are required."}), 400
@@ -515,7 +559,7 @@ def api_create_message():
     else:
         ordered_ids.append(msg.id)
 
-    _save_message_order(device, ordered_ids)
+    _save_message_meta(device, ordered_ids=ordered_ids, set_colour=(msg.id, colour))
     db.session.commit()
     push_scene_async(board_id)
 
@@ -534,7 +578,8 @@ def api_update_message(message_id):
         return jsonify({"error": "You can only edit your own messages."}), 403
 
     data = request.get_json(silent=True) or {}
-    new_text = (data.get("message") or "").strip()
+    new_text = (data["message"] if "message" in data else (msg.message or "")).strip()
+    raw_colour = str(data.get("colour") or "").strip() if "colour" in data else None
     board_id = msg.board_id
     device, ordered = _get_ordered_messages(board_id)
 
@@ -543,12 +588,13 @@ def api_update_message(message_id):
         ordered_ids = [m.id for m in ordered if m.id != message_id]
         db.session.delete(msg)
         if device:
-            _save_message_order(device, ordered_ids)
+            _save_message_meta(device, ordered_ids=ordered_ids, remove_colour_id=message_id)
         db.session.commit()
         action = "deleted"
-        payload = {"delete": message_id}
     else:
         msg.message = new_text
+        if device and raw_colour and re.fullmatch(r"#[0-9a-fA-F]{6}", raw_colour):
+            _save_message_meta(device, set_colour=(message_id, raw_colour))
         db.session.commit()
         action = "updated"
 
@@ -574,7 +620,7 @@ def api_delete_message_api(message_id):
 
     db.session.delete(msg)
     if device:
-        _save_message_order(device, ordered_ids)
+        _save_message_meta(device, ordered_ids=ordered_ids, remove_colour_id=message_id)
     db.session.commit()
     push_scene_async(board_id)
 
@@ -614,8 +660,8 @@ def delete_message(message_id):
 
 @main.route("/get_messages/<board_id>")
 def get_messages(board_id):
-    _, ordered = _get_ordered_messages(board_id)
-    return jsonify({"messages": [{"text": message.message, "colour": message.user.colour} for message in ordered]})
+    device, ordered = _get_ordered_messages(board_id)
+    return jsonify({"messages": [{"text": message.message, "colour": _get_message_colour(device, message)} for message in ordered]})
 
 
 @main.route('/link-device', methods=['GET', 'POST'])
@@ -785,7 +831,7 @@ def api_board_scene(board_id):
         "station1": "TYN", "platform1": "1", "station2": "TYN", "platform2": "2",
         "lat": 55.017, "lon": -1.425, "forecast_hours": [9, 12, 15, 18],
     }
-    msg_dicts = [{"text": m.message or "", "colour": m.user.colour} for m in ordered_msgs]
+    msg_dicts = [{"text": m.message or "", "colour": _get_message_colour(device, m)} for m in ordered_msgs]
     dashboard_url = os.getenv("DASHBOARD_URL", request.host_url.rstrip("/"))
     scene, preview_png = compile_board_scene(page.to_manifest_dict(), board_id, settings, msg_dicts, dashboard_url)
     shared_state.set_frame(board_id, preview_png, time.time())
