@@ -17,8 +17,8 @@ import random
 from models import User, Device, UserDeviceLink, Message, PageDefinition
 from models import db
 from incoming_mqtt_handler import start_website_mqtt_listener, shared_state, publish_message
+from default_pages import get_default_blueprints_copy
 from pages import (
-    BUILTIN_PAGE_IDS,
     build_manifest,
     build_ordered_page_list,
     get_default_page_ids,
@@ -128,7 +128,50 @@ def _mqtt_publish(topic: str, payload: str, retain: bool = False) -> None:
     )
 
 
+def _ensure_default_pages_seeded(seed_missing: bool = False) -> int:
+    """
+    Seed standard board pages into PageDefinition so all pages are managed via the VPS.
+    By default runs once when none of the standard pages exist yet; with seed_missing=True
+    restores any deleted standard page without overwriting customized ones.
+    """
+    defaults = get_default_blueprints_copy()
+    default_slugs = {bp["slug"] for bp in defaults}
+    existing_slugs = {
+        row[0] for row in db.session.query(PageDefinition.slug).all()
+    }
+
+    if not seed_missing and (existing_slugs & default_slugs):
+        return 0
+
+    added = 0
+    for bp in defaults:
+        if bp["slug"] in existing_slugs:
+            continue
+        page = PageDefinition(
+            slug=bp["slug"],
+            label=bp["label"],
+            sizes=bp["sizes"],
+            refresh_seconds=bp["refresh_seconds"],
+            version=1,
+            layout=bp["layout"],
+            enabled=True,
+        )
+        page.set_data_source_and_meta(
+            None,
+            brightness=bp.get("brightness", 100),
+            is_default=bp.get("is_default", True),
+            screen_off=bp.get("screen_off", False),
+        )
+        db.session.add(page)
+        added += 1
+
+    if added:
+        db.session.commit()
+    return added
+
+
 def _get_custom_pages_manifest_dicts(enabled_only: bool = True) -> list[dict]:
+    _ensure_default_pages_seeded(seed_missing=False)
     query = PageDefinition.query
     if enabled_only:
         query = query.filter_by(enabled=True)
@@ -182,13 +225,20 @@ def inject_admin_flag():
 @main.route('/')
 def home():
     if current_user.is_authenticated:
+        catalog = _get_custom_pages_manifest_dicts(enabled_only=True)
+        allowed_by_size = {
+            "large": {p["id"] for p in catalog if "large" in (p.get("sizes") or ["large"])},
+            "small": {p["id"] for p in catalog if "small" in (p.get("sizes") or ["large"])},
+        }
         links = db.session.query(UserDeviceLink).filter_by(user_id=current_user.id).all()
         user_devices = []
         for link in links:
             device = link.device
             frame_info = shared_state.get_frame(device.board_id)
             settings = device.settings or {}
-            enabled_pages = settings.get("pages") or get_default_page_ids(device.size)
+            size_key = device.size if device.size in ("large", "small") else "large"
+            raw_pages = settings.get("pages") or get_default_page_ids(device.size, catalog)
+            enabled_pages = [pid for pid in raw_pages if pid in allowed_by_size[size_key]] or get_default_page_ids(device.size, catalog)
             user_devices.append({
                 "device": device,
                 "mode": shared_state.board_mode.get(device.board_id),
@@ -767,8 +817,21 @@ def api_pages_manifest():
 @main.route('/admin/pages', methods=['GET'])
 @admin_required
 def admin_pages():
+    _ensure_default_pages_seeded(seed_missing=False)
     pages = PageDefinition.query.order_by(PageDefinition.id.asc()).all()
     return render_template('admin_pages.html', pages=pages)
+
+
+@main.route('/admin/pages/restore-defaults', methods=['POST'])
+@admin_required
+def admin_restore_default_pages():
+    added = _ensure_default_pages_seeded(seed_missing=True)
+    published, _ = _publish_pages_manifest()
+    if added:
+        flash(f'Restored {added} missing default page(s) and broadcast manifest.', 'success' if published else 'warning')
+    else:
+        flash('All default pages are already present.', 'info')
+    return redirect(url_for('main.admin_pages'))
 
 
 def _parse_page_form(existing: PageDefinition | None = None):
@@ -776,22 +839,27 @@ def _parse_page_form(existing: PageDefinition | None = None):
     label = (request.form.get('label') or '').strip()
     sizes = [s for s in request.form.getlist('sizes') if s in ('large', 'small')] or ['large']
     enabled = request.form.get('enabled') == 'on'
+    is_default = request.form.get('is_default') == 'on'
+    screen_off = request.form.get('screen_off') == 'on'
 
     try:
-        refresh_seconds = max(5, min(86400, int(request.form.get('refresh_seconds', 60))))
+        refresh_seconds = max(1, min(86400, int(request.form.get('refresh_seconds', 60))))
     except (TypeError, ValueError):
         refresh_seconds = 60
 
+    try:
+        brightness = max(0, min(100, int(request.form.get('brightness', 100))))
+    except (TypeError, ValueError):
+        brightness = 100
+
     if not slug or not re.fullmatch(r'[a-z0-9_-]{2,64}', slug):
         return None, 'Slug must be 2–64 characters using lowercase letters, numbers, hyphens, or underscores.'
-    if slug in BUILTIN_PAGE_IDS:
-        return None, f'Slug "{slug}" conflicts with a built-in page.'
     if not label or len(label) > 64:
         return None, 'Label is required and must be 64 characters or fewer.'
 
     conflict = PageDefinition.query.filter_by(slug=slug).first()
     if conflict and (existing is None or conflict.id != existing.id):
-        return None, f'A custom page with slug "{slug}" already exists.'
+        return None, f'A page with slug "{slug}" already exists.'
 
     try:
         layout = json.loads(request.form.get('layout_json') or '[]')
@@ -815,6 +883,9 @@ def _parse_page_form(existing: PageDefinition | None = None):
         "label": label,
         "sizes": sizes,
         "refresh_seconds": refresh_seconds,
+        "brightness": brightness,
+        "is_default": is_default,
+        "screen_off": screen_off,
         "layout": layout,
         "data_source": data_source,
         "enabled": enabled,
@@ -842,15 +913,29 @@ def admin_new_page():
                 default_layout_json=request.form.get('layout_json', json.dumps(default_layout, indent=2)),
             )
 
-        page = PageDefinition(**parsed, version=1)
+        page = PageDefinition(
+            slug=parsed["slug"],
+            label=parsed["label"],
+            sizes=parsed["sizes"],
+            refresh_seconds=parsed["refresh_seconds"],
+            layout=parsed["layout"],
+            enabled=parsed["enabled"],
+            version=1,
+        )
+        page.set_data_source_and_meta(
+            parsed["data_source"],
+            brightness=parsed["brightness"],
+            is_default=parsed["is_default"],
+            screen_off=parsed["screen_off"],
+        )
         db.session.add(page)
         db.session.commit()
 
         published, _ = _publish_pages_manifest()
         if published:
-            flash(f'Custom page "{page.label}" created and broadcast to all boards!', 'success')
+            flash(f'Page "{page.label}" created and broadcast to all boards!', 'success')
         else:
-            flash(f'Custom page "{page.label}" saved, but MQTT broadcast failed (use Re-publish once online).', 'warning')
+            flash(f'Page "{page.label}" saved, but MQTT broadcast failed (use Re-publish once online).', 'warning')
         return redirect(url_for('main.admin_pages'))
 
     return render_template(
@@ -881,8 +966,13 @@ def admin_edit_page(page_id):
         page.sizes = parsed["sizes"]
         page.refresh_seconds = parsed["refresh_seconds"]
         page.layout = parsed["layout"]
-        page.data_source = parsed["data_source"]
         page.enabled = parsed["enabled"]
+        page.set_data_source_and_meta(
+            parsed["data_source"],
+            brightness=parsed["brightness"],
+            is_default=parsed["is_default"],
+            screen_off=parsed["screen_off"],
+        )
         page.version = (page.version or 0) + 1
         db.session.commit()
 

@@ -51,6 +51,46 @@ class PageDefinition(db.Model):
     layout = db.Column(db.JSON, nullable=False, default=list)
     enabled = db.Column(db.Boolean, nullable=False, default=True)
 
+    @property
+    def meta(self) -> dict:
+        if isinstance(self.data_source, dict) and isinstance(self.data_source.get("_meta"), dict):
+            return self.data_source["_meta"]
+        return {}
+
+    @property
+    def brightness(self) -> int:
+        return int(self.meta.get("brightness", 100))
+
+    @property
+    def is_default(self) -> bool:
+        return bool(self.meta.get("is_default", False))
+
+    @property
+    def screen_off(self) -> bool:
+        return bool(self.meta.get("screen_off", False))
+
+    @property
+    def clean_data_source(self) -> dict | None:
+        if not isinstance(self.data_source, dict):
+            return None
+        cleaned = {k: v for k, v in self.data_source.items() if k != "_meta"}
+        return cleaned if cleaned.get("url") else None
+
+    def set_data_source_and_meta(
+        self,
+        data_source: dict | None,
+        brightness: int = 100,
+        is_default: bool = False,
+        screen_off: bool = False,
+    ) -> None:
+        base = dict(data_source) if isinstance(data_source, dict) else {}
+        base["_meta"] = {
+            "brightness": max(0, min(100, int(brightness))),
+            "is_default": bool(is_default),
+            "screen_off": bool(screen_off),
+        }
+        self.data_source = base
+
     def to_manifest_dict(self):
         return {
             "slug": self.slug,
@@ -58,7 +98,10 @@ class PageDefinition(db.Model):
             "label": self.label,
             "sizes": self.sizes or ["large"],
             "refresh_seconds": self.refresh_seconds or 60,
+            "brightness": self.brightness,
+            "default": self.is_default,
+            "screen_off": self.screen_off,
             "version": self.version or 1,
-            "data_source": self.data_source,
+            "data_source": self.clean_data_source,
             "layout": self.layout or [],
         }

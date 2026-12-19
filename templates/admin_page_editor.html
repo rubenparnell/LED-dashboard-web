@@ -86,6 +86,19 @@
                                 <button type="button" class="btn btn-outline-primary" id="addRectBtn">+ Box</button>
                                 <button type="button" class="btn btn-outline-primary" id="addLineBtn">+ Line</button>
                                 <button type="button" class="btn btn-outline-primary" id="addQrBtn">+ QR</button>
+                                <div class="btn-group btn-group-sm">
+                                    <button type="button" class="btn btn-outline-primary dropdown-toggle" data-bs-toggle="dropdown">
+                                        + Widget
+                                    </button>
+                                    <ul class="dropdown-menu">
+                                        <li><button class="dropdown-item add-widget-btn" type="button" data-widget="metro_platform" data-slot="1">Metro Platform (Slot 1)</button></li>
+                                        <li><button class="dropdown-item add-widget-btn" type="button" data-widget="metro_platform" data-slot="2">Metro Platform (Slot 2)</button></li>
+                                        <li><button class="dropdown-item add-widget-btn" type="button" data-widget="weather_columns">Weather Forecast Columns</button></li>
+                                        <li><button class="dropdown-item add-widget-btn" type="button" data-widget="weather_graph">Weather 24h Graph</button></li>
+                                        <li><button class="dropdown-item add-widget-btn" type="button" data-widget="films_scroller">Jam Jar Films Scroller</button></li>
+                                        <li><button class="dropdown-item add-widget-btn" type="button" data-widget="messages_board">User Messages Board</button></li>
+                                    </ul>
+                                </div>
                             </div>
                         </div>
                         <div class="dropdown">
@@ -197,12 +210,17 @@
                                 placeholder="e.g. bin_day" required>
                             <div class="form-text">Lowercase letters, numbers, <code>_</code> or <code>-</code>.</div>
                         </div>
-                        <div class="col-6">
+                        <div class="col-4">
                             <label for="refresh_seconds" class="form-label">Refresh (sec)</label>
-                            <input type="number" class="form-control" id="refresh_seconds" name="refresh_seconds" min="5" max="86400"
+                            <input type="number" class="form-control" id="refresh_seconds" name="refresh_seconds" min="1" max="86400"
                                 value="{{ form_data.get('refresh_seconds', page.refresh_seconds if page else 60) }}">
                         </div>
-                        <div class="col-6">
+                        <div class="col-4">
+                            <label for="brightness" class="form-label">Brightness (%)</label>
+                            <input type="number" class="form-control" id="brightness" name="brightness" min="0" max="100"
+                                value="{{ form_data.get('brightness', page.brightness if page else 100) }}">
+                        </div>
+                        <div class="col-4">
                             <label class="form-label d-block">Board Sizes</label>
                             {% set active_sizes = page.sizes if page else ['large'] %}
                             <div class="form-check form-check-inline">
@@ -214,10 +232,18 @@
                                 <label class="form-check-label" for="size_small">small</label>
                             </div>
                         </div>
-                        <div class="col-12">
+                        <div class="col-12 d-flex flex-column gap-1">
                             <div class="form-check form-switch">
                                 <input class="form-check-input" type="checkbox" id="enabled" name="enabled" {% if not page or page.enabled %}checked{% endif %}>
                                 <label class="form-check-label" for="enabled">Enabled (broadcast to all boards)</label>
+                            </div>
+                            <div class="form-check form-switch">
+                                <input class="form-check-input" type="checkbox" id="is_default" name="is_default" {% if page and page.is_default %}checked{% endif %}>
+                                <label class="form-check-label" for="is_default">Enabled by default on newly linked boards</label>
+                            </div>
+                            <div class="form-check form-switch">
+                                <input class="form-check-input" type="checkbox" id="screen_off" name="screen_off" {% if page and page.screen_off %}checked{% endif %}>
+                                <label class="form-check-label" for="screen_off">Turn LED screen &amp; status LED off on this page</label>
                             </div>
                         </div>
                     </div>
@@ -249,15 +275,21 @@
 {% block scripts %}
 <script>
     const INITIAL_LAYOUT = {{ default_layout_json | safe }};
-    const INITIAL_DATA_SOURCE = {% if form_data.get('data_source_json') %}{{ form_data.get('data_source_json') | safe }}{% elif page and page.data_source %}{{ page.data_source | tojson }}{% else %}null{% endif %};
+    const INITIAL_DATA_SOURCE = {% if form_data.get('data_source_json') %}{{ form_data.get('data_source_json') | safe }}{% elif page and page.clean_data_source %}{{ page.clean_data_source | tojson }}{% else %}null{% endif %};
 {% raw %}
     const LED_SWATCHES = ['#f67319', '#06ea31', '#21e3fd', '#fcee46', '#fd4822', '#ffffff', '#ef4444', '#a855f7', '#1f2937'];
     const BUILTIN_VARS = {
         time: '21:45',
+        time_hms: '21:45:08',
         date: 'Sat 19 Dec',
         board_id: 'board-01',
         lat: '55.02',
         lon: '-1.43',
+        link_url: 'https://dash.rubenp.com/addBoard/board-01',
+        link_line_1: 'dash.rubenp.com',
+        link_line_2: '/addBoard/board',
+        link_line_3: '-01',
+        link_line_4: '',
     };
 
     const PRESETS = {
@@ -457,7 +489,64 @@
             else if (el.align === 'right') bx = Math.floor(bx - dim.w);
             return { x: bx, y: el.y || 0, w: dim.w, h: dim.h };
         }
+        if (el.type === 'widget') {
+            const defaultH = el.widget === 'metro_platform' ? 22 : 48;
+            return { x: el.x || 0, y: el.y || 0, w: el.w || 96, h: el.h || defaultH };
+        }
         return { x: 0, y: 0, w: 4, h: 4 };
+    }
+
+    function drawWidgetPreview(el) {
+        const ox = Math.round(el.x || 0);
+        const oy = Math.round(el.y || 0);
+        const kind = el.widget;
+
+        if (kind === 'metro_platform') {
+            const slot = el.slot === 2 ? 2 : 1;
+            drawBitmapText(`Tynemouth: ${slot}`, ox + 1, oy, '4x6', '#06ea31', 'left');
+            drawBitmapText(slot === 1 ? 'St James' : 'South Shields', ox + 1, oy + 6, '5x8', '#f67319', 'left');
+            drawBitmapText(slot === 1 ? 'Due' : '4', ox + 96 - (slot === 1 ? 15 : 5), oy + 6, '5x8', '#f67319', 'left');
+            drawBitmapText(slot === 1 ? 'Airport' : 'Airport', ox + 1, oy + 14, '5x8', '#f67319', 'left');
+            drawBitmapText(slot === 1 ? '12' : '16', ox + 86, oy + 14, '5x8', '#f67319', 'left');
+        } else if (kind === 'weather_columns') {
+            const cols = [['9:00', '11°', '10%', '2'], ['12:00', '14°', '20%', '4'], ['15:00', '15°', '15%', '3'], ['18:00', '12°', '40%', '1']];
+            cols.forEach(([hr, t, p, uv], i) => {
+                const cx = ox + i * 24 + 12;
+                drawBitmapText(hr, cx, oy + 1, '4x6', '#f67319', 'center');
+                drawBitmapText(t, cx, oy + 9, '4x6', '#fcee46', 'center');
+                drawBitmapText(p, cx, oy + 16, '4x6', '#21e3fd', 'center');
+                drawBitmapText(uv, cx, oy + 23, '4x6', '#fd4822', 'center');
+                ctx.fillStyle = '#fcee46';
+                ctx.fillRect(cx - 3, oy + 33, 6, 6);
+                if (i < 3) drawPixelLine(ox + (i + 1) * 24 - 1, oy, ox + (i + 1) * 24 - 1, oy + 47, '#323232', 1);
+            });
+        } else if (kind === 'weather_graph') {
+            drawPixelLine(ox, oy + 32, ox + 38, oy + 14, '#fcee46', 1);
+            drawPixelLine(ox + 38, oy + 14, ox + 76, oy + 26, '#fcee46', 1);
+            drawPixelLine(ox, oy + 42, ox + 45, oy + 35, '#21e3fd', 1);
+            drawPixelLine(ox + 45, oy + 35, ox + 76, oy + 20, '#21e3fd', 1);
+            drawPixelLine(ox + 44, oy, ox + 44, oy + 47, '#f67319', 1);
+            drawPixelLine(ox + 77, oy, ox + 77, oy + 47, '#06ea31', 1);
+            drawBitmapText('21:45', ox + 79, oy, '4x6', '#f67319', 'left');
+            drawBitmapText('13°', ox + 79, oy + 7, '4x6', '#fcee46', 'left');
+            drawBitmapText('15°', ox + 79, oy + 14, '4x6', '#ff0000', 'left');
+            drawBitmapText('8°', ox + 79, oy + 21, '4x6', '#0000ff', 'left');
+            drawBitmapText('20%', ox + 79, oy + 28, '4x6', '#21e3fd', 'left');
+        } else if (kind === 'films_scroller') {
+            drawBitmapText('Dune: Part Two', ox, oy, '4x6', '#f67319', 'left');
+            drawBitmapText('14:30, 17:45, 20:30', ox, oy + 6, '4x6', '#06ea31', 'left');
+            drawBitmapText('Paddington in Peru', ox, oy + 12, '4x6', '#f67319', 'left');
+            drawBitmapText('13:00, 15:30', ox, oy + 18, '4x6', '#06ea31', 'left');
+            drawBitmapText('1/2', ox + 84, oy + 43, '4x6', '#21e3fd', 'left');
+        } else if (kind === 'messages_board') {
+            drawBitmapText('Welcome home!', ox, oy, '4x6', '#f67319', 'left');
+            drawBitmapText('Milk is in the fridge', ox, oy + 6, '4x6', '#06ea31', 'left');
+            drawBitmapText('1/1', ox + 84, oy + 42, '4x6', '#21e3fd', 'left');
+        } else {
+            ctx.fillStyle = '#1f2937';
+            ctx.fillRect(ox, oy, el.w || 96, el.h || 20);
+            drawBitmapText(`Widget: ${kind}`, ox + 2, oy + 2, '4x6', '#21e3fd', 'left');
+        }
     }
 
     function syncFormFields() {
@@ -537,6 +626,8 @@
                     ctx.fillStyle = '#ffffff';
                     ctx.fillRect(fx + 2, fy + 2, 1, 1);
                 }
+            } else if (el.type === 'widget') {
+                drawWidgetPreview(el);
             }
         }
 
@@ -573,6 +664,7 @@
         if (el.type === 'rect') return `Box (${el.w}×${el.h} at ${el.x},${el.y})`;
         if (el.type === 'line') return `Line (${el.x1},${el.y1} → ${el.x2},${el.y2})`;
         if (el.type === 'qr') return `QR (${el.size}px): "${el.value || ''}"`;
+        if (el.type === 'widget') return `Widget: ${el.widget}${el.slot ? ' (slot ' + el.slot + ')' : ''}`;
         return el.type;
     }
 
@@ -910,6 +1002,60 @@
                     syncFormFields();
                 });
             });
+        } else if (el.type === 'widget') {
+            inspectorBody.innerHTML = `
+                <div class="mb-3">
+                    <label class="form-label small mb-1">Built-in Live Widget</label>
+                    <select id="insp_widget" class="form-select">
+                        <option value="metro_platform" ${el.widget === 'metro_platform' ? 'selected' : ''}>Metro Departures Platform</option>
+                        <option value="weather_columns" ${el.widget === 'weather_columns' ? 'selected' : ''}>Weather Forecast Columns</option>
+                        <option value="weather_graph" ${el.widget === 'weather_graph' ? 'selected' : ''}>Weather 24h Graph</option>
+                        <option value="films_scroller" ${el.widget === 'films_scroller' ? 'selected' : ''}>Jam Jar Films Scroller</option>
+                        <option value="messages_board" ${el.widget === 'messages_board' ? 'selected' : ''}>User Messages Board</option>
+                    </select>
+                </div>
+                <div class="row g-2">
+                    <div class="col-4">
+                        <label class="form-label small mb-1">X Offset</label>
+                        <input type="number" id="insp_x" class="form-control" value="${el.x || 0}">
+                    </div>
+                    <div class="col-4">
+                        <label class="form-label small mb-1">Y Offset</label>
+                        <input type="number" id="insp_y" class="form-control" value="${el.y || 0}">
+                    </div>
+                    <div class="col-4 ${el.widget === 'metro_platform' ? '' : 'd-none'}" id="insp_slot_wrap">
+                        <label class="form-label small mb-1">Station Slot</label>
+                        <select id="insp_slot" class="form-select">
+                            <option value="1" ${(el.slot || 1) === 1 ? 'selected' : ''}>Slot 1 (Top)</option>
+                            <option value="2" ${el.slot === 2 ? 'selected' : ''}>Slot 2 (Bottom)</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="form-text mt-2">
+                    You can layer custom text, lines, or boxes on top of (or beside) any live widget!
+                </div>
+            `;
+            const updateWidget = () => {
+                el.widget = document.getElementById('insp_widget').value;
+                el.x = parseInt(document.getElementById('insp_x').value, 10) || 0;
+                el.y = parseInt(document.getElementById('insp_y').value, 10) || 0;
+                if (el.widget === 'metro_platform') {
+                    el.slot = parseInt(document.getElementById('insp_slot').value, 10) || 1;
+                    el.h = 22;
+                    document.getElementById('insp_slot_wrap').classList.remove('d-none');
+                } else {
+                    delete el.slot;
+                    el.h = 48;
+                    document.getElementById('insp_slot_wrap').classList.add('d-none');
+                }
+                renderCanvas();
+                renderLayersList();
+                syncFormFields();
+            };
+            ['insp_widget', 'insp_x', 'insp_y', 'insp_slot'].forEach(id => {
+                document.getElementById(id).addEventListener('input', updateWidget);
+                document.getElementById(id).addEventListener('change', updateWidget);
+            });
         }
 
         // Bind quick colour swatches inside inspector
@@ -1148,6 +1294,25 @@
         elements.push({ type: 'qr', x: 2, y: 8, size: 32, value: 'https://dash.rubenp.com' });
         selectedIdx = elements.length - 1;
         renderStudio();
+    });
+    document.querySelectorAll('.add-widget-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const widget = btn.dataset.widget;
+            const item = {
+                type: 'widget',
+                widget,
+                x: 0,
+                y: widget === 'metro_platform' && btn.dataset.slot === '2' ? 26 : (widget === 'metro_platform' ? 1 : 0),
+                w: 96,
+                h: widget === 'metro_platform' ? 22 : 48,
+            };
+            if (widget === 'metro_platform') {
+                item.slot = parseInt(btn.dataset.slot || '1', 10);
+            }
+            elements.push(item);
+            selectedIdx = elements.length - 1;
+            renderStudio();
+        });
     });
 
     document.getElementById('dupSelectedBtn').addEventListener('click', () => {

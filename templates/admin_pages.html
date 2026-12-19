@@ -1,15 +1,18 @@
 {% extends "base.html" %}
 
-{% block title %}Admin - Custom Pages{% endblock %}
+{% block title %}Admin - Board Pages{% endblock %}
 
 {% block content %}
     <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
         <div>
-            <h1 class="mb-0">Admin — Custom Pages</h1>
-            <div class="text-muted small">Create declarative JSON pages and push them live to all connected boards over MQTT.</div>
+            <h1 class="mb-0">Admin — All Board Pages</h1>
+            <div class="text-muted small">All pages (including Clock, Metro, Weather, Films, Messages, Link, Off, and custom pages) are managed here and pushed live to every board.</div>
         </div>
-        <div class="d-flex gap-2">
+        <div class="d-flex gap-2 flex-wrap">
             <a href="{{ url_for('main.admin') }}" class="btn btn-outline-secondary">&larr; Boards</a>
+            <form method="POST" action="{{ url_for('main.admin_restore_default_pages') }}">
+                <button type="submit" class="btn btn-outline-secondary">Restore Missing Defaults</button>
+            </form>
             <form method="POST" action="{{ url_for('main.admin_publish_pages') }}">
                 <button type="submit" class="btn btn-outline-primary">Re-publish All</button>
             </form>
@@ -19,7 +22,7 @@
 
     <div class="card shadow-sm">
         <div class="card-header">
-            <strong>Custom Pages ({{ pages | length }})</strong>
+            <strong>Pages ({{ pages | length }})</strong>
         </div>
         <div class="table-responsive">
             <table class="table table-striped table-hover mb-0 align-middle">
@@ -29,6 +32,8 @@
                         <th>Slug</th>
                         <th>Sizes</th>
                         <th>Refresh</th>
+                        <th>Brightness</th>
+                        <th>Default</th>
                         <th>Version</th>
                         <th>Status</th>
                         <th class="text-end">Actions</th>
@@ -41,7 +46,15 @@
                             <td><strong>{{ page.label }}</strong></td>
                             <td><code>{{ page.slug }}</code></td>
                             <td>{{ (page.sizes or ['large']) | join(', ') }}</td>
-                            <td>{{ page.refresh_seconds }}s</td>
+                            <td>{% if page.screen_off %}—{% else %}{{ page.refresh_seconds }}s{% endif %}</td>
+                            <td>{% if page.screen_off %}Off{% else %}{{ page.brightness }}%{% endif %}</td>
+                            <td>
+                                {% if page.is_default %}
+                                    <span class="badge bg-info text-dark">Yes</span>
+                                {% else %}
+                                    <span class="text-muted small">No</span>
+                                {% endif %}
+                            </td>
                             <td>v{{ page.version }}</td>
                             <td>
                                 {% if page.enabled %}
@@ -53,7 +66,7 @@
                             <td class="text-end">
                                 <div class="d-inline-flex gap-1">
                                     <a href="{{ url_for('main.admin_edit_page', page_id=page.id) }}" class="btn btn-sm btn-outline-primary">Edit</a>
-                                    <form method="POST" action="{{ url_for('main.admin_delete_page', page_id=page.id) }}" onsubmit="return confirm('Delete custom page {{ page.label }}?');">
+                                    <form method="POST" action="{{ url_for('main.admin_delete_page', page_id=page.id) }}" onsubmit="return confirm('Delete page {{ page.label }}?');">
                                         <button type="submit" class="btn btn-sm btn-outline-danger">Delete</button>
                                     </form>
                                 </div>
@@ -62,8 +75,8 @@
                         {% endfor %}
                     {% else %}
                         <tr>
-                            <td colspan="7" class="text-center text-muted py-4">
-                                No custom pages yet. Click <strong>+ New Page</strong> to create your first one.
+                            <td colspan="9" class="text-center text-muted py-4">
+                                No pages found. Click <strong>Restore Missing Defaults</strong> or <strong>+ New Page</strong>.
                             </td>
                         </tr>
                     {% endif %}
