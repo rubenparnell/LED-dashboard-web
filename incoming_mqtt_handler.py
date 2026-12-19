@@ -13,6 +13,7 @@ class SharedState:
         self._cond = threading.Condition()
         self.board_mode: dict[str, str] = {}
         self.board_frames: dict[str, dict] = {}  # board_id -> {"png": bytes, "ts": float}
+        self.last_seen: dict[str, float] = {}
         self._versions: dict[str, int] = {}
 
     def _bump(self, board_id: str) -> int:
@@ -24,11 +25,16 @@ class SharedState:
     def set_mode(self, board_id: str, mode: str) -> None:
         with self._cond:
             self.board_mode[board_id] = mode
+            self.last_seen[board_id] = time.time()
             self._bump(board_id)
 
     def get_mode(self, board_id: str):
         with self._cond:
             return self.board_mode.get(board_id)
+
+    def get_all_modes(self) -> dict[str, str]:
+        with self._cond:
+            return dict(self.board_mode)
 
     def set_frame(self, board_id: str, png_bytes: bytes, timestamp: float | None = None) -> None:
         ts = timestamp if timestamp is not None else time.time()
@@ -45,12 +51,13 @@ class SharedState:
             version = self._versions.get(board_id, 0)
             frame_info = self.board_frames.get(board_id)
             ts = frame_info["ts"] if frame_info else None
+            seen_ts = max(ts or 0.0, self.last_seen.get(board_id, 0.0))
             return version, {
                 "board_id": board_id,
                 "mode": self.board_mode.get(board_id),
                 "has_frame": frame_info is not None,
                 "frame_ts": ts,
-                "online": bool(ts and (time.time() - ts) < 60),
+                "online": bool(seen_ts and (time.time() - seen_ts) < 90),
             }
 
     def wait_for_update(self, board_id: str, last_version: int, timeout: float = 15.0) -> tuple[int, dict, bool]:
@@ -63,12 +70,13 @@ class SharedState:
             version = self._versions.get(board_id, 0)
             frame_info = self.board_frames.get(board_id)
             ts = frame_info["ts"] if frame_info else None
+            seen_ts = max(ts or 0.0, self.last_seen.get(board_id, 0.0))
             snapshot = {
                 "board_id": board_id,
                 "mode": self.board_mode.get(board_id),
                 "has_frame": frame_info is not None,
                 "frame_ts": ts,
-                "online": bool(ts and (time.time() - ts) < 60),
+                "online": bool(seen_ts and (time.time() - seen_ts) < 90),
             }
             return version, snapshot, changed
 
@@ -77,6 +85,11 @@ shared_state = SharedState()
 
 _mqtt_client = None
 _mqtt_connected = threading.Event()
+_mode_callbacks = []
+
+
+def register_mode_change_callback(fn) -> None:
+    _mode_callbacks.append(fn)
 
 MQTT_BROKER = os.getenv("MQTT_BROKER")
 MQTT_PORT = int(os.getenv("MQTT_PORT", 8883))
@@ -113,7 +126,13 @@ def on_message(client, userdata, msg):
             payload = json.loads(msg.payload.decode("utf-8"))
             mode = payload.get("mode")
             if mode is not None:
-                shared_state.set_mode(board_id, str(mode))
+                mode_str = str(mode)
+                shared_state.set_mode(board_id, mode_str)
+                for cb in _mode_callbacks:
+                    try:
+                        cb(board_id, mode_str)
+                    except Exception as cb_exc:
+                        print(f"Mode callback error: {cb_exc}")
         except Exception as exc:
             print(f"Failed to parse MQTT status on {msg.topic}: {exc}")
 

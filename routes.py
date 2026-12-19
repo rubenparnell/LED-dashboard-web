@@ -17,6 +17,7 @@ import random
 from models import User, Device, UserDeviceLink, Message, PageDefinition
 from models import db
 from incoming_mqtt_handler import start_website_mqtt_listener, shared_state, publish_message
+from server_broadcaster import notify_mode_updated, push_scene_async
 from default_pages import get_default_blueprints_copy
 from pages import (
     build_manifest,
@@ -311,13 +312,10 @@ def messages():
             current_user.colour = userColour
             db.session.commit()
 
-            # get user board links
+            # get user board links and re-push updated coloured scenes
             userBoards = UserDeviceLink.query.filter_by(user_id=current_user.id).all()
             for board in userBoards:
-                try:
-                    _mqtt_publish(f"boards/{board.device.board_id}/message", "colour updated")
-                except Exception as exc:
-                    print(f"MQTT colour update notify failed: {exc}")
+                push_scene_async(board.device.board_id)
 
             flash("Colour Updated.", "success")
 
@@ -328,11 +326,7 @@ def messages():
                 msg = Message(user_id=current_user.id, board_id=board_id, message=message)
                 db.session.add(msg)
                 db.session.commit()
-
-                try:
-                    _mqtt_publish(f"boards/{board_id}/message", json.dumps({"message": message}))
-                except Exception as exc:
-                    print(f"MQTT new message notify failed: {exc}")
+                push_scene_async(board_id)
 
                 flash("Message added.", "success")
 
@@ -390,11 +384,7 @@ def api_create_message():
 
     _save_message_order(device, ordered_ids)
     db.session.commit()
-
-    try:
-        _mqtt_publish(f"boards/{board_id}/message", json.dumps({"message": text}))
-    except Exception as exc:
-        print(f"MQTT create message notify failed: {exc}")
+    push_scene_async(board_id)
 
     return jsonify({
         "ok": True,
@@ -428,12 +418,8 @@ def api_update_message(message_id):
         msg.message = new_text
         db.session.commit()
         action = "updated"
-        payload = {"update": message_id, "message": new_text}
 
-    try:
-        _mqtt_publish(f"boards/{board_id}/message", json.dumps(payload))
-    except Exception as exc:
-        print(f"MQTT {action} message notify failed: {exc}")
+    push_scene_async(board_id)
 
     return jsonify({
         "ok": True,
@@ -457,11 +443,7 @@ def api_delete_message_api(message_id):
     if device:
         _save_message_order(device, ordered_ids)
     db.session.commit()
-
-    try:
-        _mqtt_publish(f"boards/{board_id}/message", json.dumps({"delete": message_id}))
-    except Exception as exc:
-        print(f"MQTT delete message notify failed: {exc}")
+    push_scene_async(board_id)
 
     return jsonify({
         "ok": True,
@@ -631,19 +613,8 @@ def update_settings():
         payload = json.dumps(settings)
 
         try:
-            publish.single(
-                topic,
-                payload,
-                hostname=MQTT_BROKER,
-                port=MQTT_PORT,
-                auth={
-                    'username': MQTT_USERNAME,
-                    'password': MQTT_PWD
-                },
-                tls={
-                    'tls_version': ssl.PROTOCOL_TLSv1_2
-                }
-            )
+            _mqtt_publish(topic, payload)
+            push_scene_async(board_id)
 
             flash('Settings sent successfully!', 'success')
         except Exception as e:
@@ -814,6 +785,28 @@ def api_pages_manifest():
     return jsonify(build_manifest(custom_pages)), 200
 
 
+@main.route('/api/board/<board_id>/scene', methods=['GET'])
+def api_board_scene(board_id):
+    from server_renderer import compile_board_scene
+
+    _ensure_default_pages_seeded(seed_missing=False)
+    mode = (request.args.get('mode') or shared_state.get_mode(board_id) or 'clock').strip()
+    page = PageDefinition.query.filter_by(slug=mode, enabled=True).first()
+    if not page:
+        return jsonify({"error": f"Unknown mode {mode!r}"}), 404
+
+    device, ordered_msgs = _get_ordered_messages(board_id)
+    settings = load_settings(board_id) if device else {
+        "station1": "TYN", "platform1": "1", "station2": "TYN", "platform2": "2",
+        "lat": 55.017, "lon": -1.425, "forecast_hours": [9, 12, 15, 18],
+    }
+    msg_dicts = [{"text": m.message or "", "colour": m.user.colour} for m in ordered_msgs]
+    dashboard_url = os.getenv("DASHBOARD_URL", request.host_url.rstrip("/"))
+    scene, preview_png = compile_board_scene(page.to_manifest_dict(), board_id, settings, msg_dicts, dashboard_url)
+    shared_state.set_frame(board_id, preview_png, time.time())
+    return jsonify(scene), 200
+
+
 @main.route('/admin/pages', methods=['GET'])
 @admin_required
 def admin_pages():
@@ -932,6 +925,7 @@ def admin_new_page():
         db.session.commit()
 
         published, _ = _publish_pages_manifest()
+        notify_mode_updated(page.slug)
         if published:
             flash(f'Page "{page.label}" created and broadcast to all boards!', 'success')
         else:
@@ -977,6 +971,7 @@ def admin_edit_page(page_id):
         db.session.commit()
 
         published, _ = _publish_pages_manifest()
+        notify_mode_updated(page.slug)
         if published:
             flash(f'Page "{page.label}" updated (v{page.version}) and broadcast to all boards!', 'success')
         else:
