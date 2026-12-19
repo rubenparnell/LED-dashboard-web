@@ -11,6 +11,7 @@ import random
 from models import User, Device, UserDeviceLink, Message
 from models import db
 from incoming_mqtt_handler import start_website_mqtt_listener, shared_state
+from pages import build_ordered_page_list, get_default_page_ids, sanitize_pages
 
 main = Blueprint('main', __name__)
 start_website_mqtt_listener()
@@ -323,6 +324,8 @@ def update_settings():
         device.name = board_name
         db.session.commit()
 
+        selected_pages = sanitize_pages(request.form.getlist('pages'), size)
+
         if size == "large":
             station1 = request.form['station1']
             platform1 = request.form['platform1']
@@ -340,6 +343,7 @@ def update_settings():
                 "lat": lat,
                 "lon": lon,
                 "forecast_hours": forecast_hours,
+                "pages": selected_pages,
                 "board_name": device.name
             }
 
@@ -348,8 +352,12 @@ def update_settings():
 
             settings = {
                 "station": station,
+                "pages": selected_pages,
                 "board_name": device.name
             }
+
+        device.settings = settings
+        db.session.commit()
 
         topic = f"boards/{board_id}/settings"
         payload = json.dumps(settings)
@@ -369,12 +377,9 @@ def update_settings():
                 }
             )
 
-            device.settings = settings
-            db.session.commit()
-
             flash('Settings sent successfully!', 'success')
         except Exception as e:
-            flash('Failed to send settings.', 'danger')
+            flash('Settings saved, but failed to send to board over MQTT.', 'warning')
 
         return redirect('/update_settings')
     
@@ -387,6 +392,8 @@ def update_settings():
     for device in devices:
         board_id = device.device.board_id
         settings = load_settings(board_id)
+
+        ordered_pages = build_ordered_page_list(settings.get("pages"), device.device.size)
 
         if device.device.size == "large":
             # Convert station codes to names for pre-filled form values
@@ -406,6 +413,7 @@ def update_settings():
                 "lat": settings["lat"],
                 "lon": settings["lon"],
                 "forecast_hours": forecast_hours_str,
+                "pages": ordered_pages,
                 "board_name": device.device.name
             }
 
@@ -416,6 +424,7 @@ def update_settings():
             boardSettings[board_id] = {
                 "station": station_name,
                 "station_code": settings["station"],
+                "pages": ordered_pages,
                 "board_name": device.device.name
             }
 
@@ -475,9 +484,10 @@ def admin():
                 "lat": 0.0,
                 "lon": 0.0,
                 "forecast_hours": [9, 12, 15, 18],
+                "pages": get_default_page_ids(size),
             }
             if size == 'large'
-            else {"station": "TYN"}
+            else {"station": "TYN", "pages": get_default_page_ids(size)}
         )
 
         new_device = Device(

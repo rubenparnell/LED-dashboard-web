@@ -9,70 +9,100 @@
         <h4>You have no dashboards linked to your account.</h4>
     {% endif %}
     {% for id, settings in boardSettings.items() %}
-    <h4>Board {{id}}:</h4>
-        <form method="POST" class="row g-3 mb-4">
+    <h4>Board {{ id }}:</h4>
+        <form method="POST" class="row g-3 mb-5 border rounded p-3 board-settings-form">
             <!-- Name -->
             <div class="col-md-12">
-                <label for="board_name" class="form-label">Board Name</label>
-                <input type="text" class="form-control" name="board_name" id="board_name" value="{{ settings.board_name if settings.board_name else "" }}" maxlength="128" required>
+                <label for="board_name_{{ id }}" class="form-label">Board Name</label>
+                <input type="text" class="form-control" name="board_name" id="board_name_{{ id }}" value="{{ settings.board_name if settings.board_name else '' }}" maxlength="128" required>
             </div>
             {% if boards[id].size == "large" %}
                 <!-- Station 1 -->
                 <div class="col-md-6">
-                    <label for="station1" class="form-label">Top Station</label>
-                    <select class="form-select" name="station1" id="station1" required>
+                    <label for="station1_{{ id }}" class="form-label">Top Station</label>
+                    <select class="form-select" name="station1" id="station1_{{ id }}" required>
                         {% for code, name in stations.items() %}
                             <option value="{{ code }}" {% if code == settings.station1_code %}selected{% endif %}>{{ name }}</option>
                         {% endfor %}
                     </select>
                 </div>
                 <div class="col-md-6">
-                    <label for="platform1" class="form-label">Top Platform</label>
-                    <input type="text" class="form-control" name="platform1" id="platform1" value="{{ settings.platform1 }}" required>
+                    <label for="platform1_{{ id }}" class="form-label">Top Platform</label>
+                    <input type="text" class="form-control" name="platform1" id="platform1_{{ id }}" value="{{ settings.platform1 }}" required>
                 </div>
 
                 <!-- Station 2 -->
                 <div class="col-md-6">
-                    <label for="station2" class="form-label">Bottom Station</label>
-                    <select class="form-select" name="station2" id="station2" required>
+                    <label for="station2_{{ id }}" class="form-label">Bottom Station</label>
+                    <select class="form-select" name="station2" id="station2_{{ id }}" required>
                         {% for code, name in stations.items() %}
                             <option value="{{ code }}" {% if code == settings.station2_code %}selected{% endif %}>{{ name }}</option>
                         {% endfor %}
                     </select>
                 </div>
                 <div class="col-md-6">
-                    <label for="platform2" class="form-label">Bottom Platform</label>
-                    <input type="text" class="form-control" name="platform2" id="platform2" value="{{ settings.platform2 }}" required>
+                    <label for="platform2_{{ id }}" class="form-label">Bottom Platform</label>
+                    <input type="text" class="form-control" name="platform2" id="platform2_{{ id }}" value="{{ settings.platform2 }}" required>
                 </div>
 
                 <!-- Latitude -->
                 <div class="col-md-6">
-                    <label for="lat" class="form-label">Latitude</label>
-                    <input type="number" step="any" class="form-control" name="lat" id="lat" value="{{ settings.lat }}" required>
+                    <label for="lat_{{ id }}" class="form-label">Latitude</label>
+                    <input type="number" step="any" class="form-control" name="lat" id="lat_{{ id }}" value="{{ settings.lat }}" required>
                 </div>
 
                 <!-- Longitude -->
                 <div class="col-md-6">
-                    <label for="lon" class="form-label">Longitude</label>
-                    <input type="number" step="any" class="form-control" name="lon" id="lon" value="{{ settings.lon }}" required>
+                    <label for="lon_{{ id }}" class="form-label">Longitude</label>
+                    <input type="number" step="any" class="form-control" name="lon" id="lon_{{ id }}" value="{{ settings.lon }}" required>
                 </div>
 
                 <!-- Forecast Hours -->
                 <div class="col-12">
-                    <label for="forecast_hours" class="form-label">Forecast Hours (comma separated)</label>
-                    <input type="text" class="form-control" name="forecast_hours" id="forecast_hours" value="{{ settings.forecast_hours }}" placeholder="e.g. 9,12,15,18" required>
+                    <label for="forecast_hours_{{ id }}" class="form-label">Forecast Hours (comma separated)</label>
+                    <input type="text" class="form-control" name="forecast_hours" id="forecast_hours_{{ id }}" value="{{ settings.forecast_hours }}" placeholder="e.g. 9,12,15,18" required>
                 </div>
             {% elif boards[id].size == "small" %}
                 <!-- Station -->
                 <div class="col-md-12">
-                    <label for="station" class="form-label">Station</label>
-                    <select class="form-select" name="station" id="station" required>
+                    <label for="station_{{ id }}" class="form-label">Station</label>
+                    <select class="form-select" name="station" id="station_{{ id }}" required>
                         {% for code, name in stations.items() %}
                             <option value="{{ code }}" {% if code == settings.station_code %}selected{% endif %}>{{ name }}</option>
                         {% endfor %}
                     </select>
                 </div>
             {% endif %}
+
+            <!-- Pages & Order -->
+            <div class="col-12">
+                <label class="form-label">Pages &amp; Display Order</label>
+                <div class="form-text mb-2">Check the pages you want enabled and use the arrows to change their button-cycle order.</div>
+                <ul class="list-group page-order-list" data-board-id="{{ id }}">
+                    {% for page in settings.pages %}
+                    <li class="list-group-item d-flex justify-content-between align-items-center page-order-item">
+                        <div class="form-check mb-0">
+                            <input
+                                class="form-check-input"
+                                type="checkbox"
+                                name="pages"
+                                value="{{ page.id }}"
+                                id="page_{{ id }}_{{ page.id }}"
+                                {% if page.enabled %}checked{% endif %}
+                            >
+                            <label class="form-check-label" for="page_{{ id }}_{{ page.id }}">
+                                {{ page.label }}
+                                <code class="text-muted small ms-1">{{ page.id }}</code>
+                            </label>
+                        </div>
+                        <div class="btn-group btn-group-sm" role="group" aria-label="Reorder {{ page.label }}">
+                            <button type="button" class="btn btn-outline-secondary move-up" title="Move up">&uarr;</button>
+                            <button type="button" class="btn btn-outline-secondary move-down" title="Move down">&darr;</button>
+                        </div>
+                    </li>
+                    {% endfor %}
+                </ul>
+            </div>
 
             <!-- Hidden field for board id and size -->
             <input type="hidden" name="board_id" value="{{ id }}">
@@ -84,4 +114,44 @@
             </div>
         </form>
     {% endfor %}
+{% endblock %}
+
+{% block scripts %}
+<script>
+    function updateMoveButtons(list) {
+        const items = list.querySelectorAll('.page-order-item');
+        items.forEach((item, index) => {
+            item.querySelector('.move-up').disabled = index === 0;
+            item.querySelector('.move-down').disabled = index === items.length - 1;
+        });
+    }
+
+    document.querySelectorAll('.page-order-list').forEach(list => {
+        updateMoveButtons(list);
+
+        list.addEventListener('click', event => {
+            const upBtn = event.target.closest('.move-up');
+            const downBtn = event.target.closest('.move-down');
+            if (!upBtn && !downBtn) return;
+
+            const item = event.target.closest('.page-order-item');
+            if (upBtn && item.previousElementSibling) {
+                list.insertBefore(item, item.previousElementSibling);
+            } else if (downBtn && item.nextElementSibling) {
+                list.insertBefore(item.nextElementSibling, item);
+            }
+            updateMoveButtons(list);
+        });
+    });
+
+    document.querySelectorAll('.board-settings-form').forEach(form => {
+        form.addEventListener('submit', event => {
+            const checked = form.querySelectorAll('input[name="pages"]:checked');
+            if (checked.length === 0) {
+                event.preventDefault();
+                alert('Please select at least one page for this board.');
+            }
+        });
+    });
+</script>
 {% endblock %}
