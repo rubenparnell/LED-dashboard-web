@@ -2,12 +2,15 @@ from flask import Blueprint, render_template, request, redirect, url_for, flash,
 from flask_login import login_user, login_required, logout_user, current_user
 from functools import wraps
 import hmac
+import ipaddress
 import requests
 import json
 import os
 import re
 import secrets
+import socket
 import time
+from urllib.parse import urlparse
 import paho.mqtt.publish as publish
 import ssl
 import random
@@ -908,6 +911,62 @@ def admin_delete_page(page_id):
     _publish_pages_manifest()
     flash(f'Page "{label}" deleted and manifest updated.', 'success')
     return redirect(url_for('main.admin_pages'))
+
+
+def _extract_json_path(obj, path: str):
+    cur = obj
+    for part in str(path).split("."):
+        if isinstance(cur, dict) and part in cur:
+            cur = cur[part]
+        elif isinstance(cur, list) and part.isdigit():
+            idx = int(part)
+            if 0 <= idx < len(cur):
+                cur = cur[idx]
+            else:
+                return ""
+        else:
+            return ""
+    return cur
+
+
+@main.route('/admin/pages/test-fetch', methods=['POST'])
+@admin_required
+def admin_test_fetch_data_source():
+    data = request.get_json(silent=True) or {}
+    url = (data.get("url") or "").strip()
+    fields = data.get("fields") or {}
+
+    if not url:
+        return jsonify({"error": "Enter a Data Source URL first."}), 400
+
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return jsonify({"error": "URL must start with http:// or https://"}), 400
+
+    # Block private/loopback/internal addresses to prevent SSRF
+    try:
+        infos = socket.getaddrinfo(parsed.hostname, parsed.port or (443 if parsed.scheme == "https" else 80))
+        for info in infos:
+            ip = ipaddress.ip_address(info[4][0])
+            if not ip.is_global:
+                return jsonify({"error": "Data Source URL must point to a public internet host."}), 400
+    except socket.gaierror:
+        return jsonify({"error": f"Could not resolve hostname {parsed.hostname!r}."}), 400
+
+    try:
+        res = requests.get(url, timeout=5, allow_redirects=False)
+        res.raise_for_status()
+        payload = res.json()
+    except Exception as exc:
+        return jsonify({"error": f"Fetch failed: {exc}"}), 502
+
+    extracted = {}
+    if isinstance(fields, dict):
+        for var_name, dot_path in fields.items():
+            if var_name:
+                extracted[str(var_name)] = str(_extract_json_path(payload, str(dot_path)))
+
+    return jsonify({"ok": True, "extracted": extracted}), 200
 
 
 @main.route('/admin/pages/publish', methods=['POST'])

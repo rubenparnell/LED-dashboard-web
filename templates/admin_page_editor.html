@@ -4,14 +4,15 @@
 
 {% block head %}
 <style>
-    .led-preview-bezel {
+    .led-studio-bezel {
         background: #0d0d0d;
         border: 8px solid #222;
-        border-radius: 10px;
+        border-radius: 12px;
         padding: 10px;
-        box-shadow: inset 0 0 14px rgba(0, 0, 0, 0.95);
+        box-shadow: inset 0 0 16px rgba(0, 0, 0, 0.95), 0 6px 18px rgba(0, 0, 0, 0.3);
+        user-select: none;
     }
-    .led-preview-screen {
+    .led-studio-screen {
         position: relative;
         width: 100%;
         aspect-ratio: 2 / 1;
@@ -19,134 +20,227 @@
         border-radius: 3px;
         overflow: hidden;
     }
-    .led-preview-screen canvas {
+    .led-studio-screen canvas {
         width: 100%;
         height: 100%;
         display: block;
         image-rendering: pixelated;
         image-rendering: crisp-edges;
+        cursor: crosshair;
     }
-    .led-preview-grid {
+    .led-studio-grid {
         position: absolute;
         inset: 0;
         pointer-events: none;
         background-image:
-            linear-gradient(to right, rgba(0, 0, 0, 0.25) 1px, transparent 1px),
-            linear-gradient(to bottom, rgba(0, 0, 0, 0.25) 1px, transparent 1px);
+            linear-gradient(to right, rgba(0, 0, 0, 0.24) 1px, transparent 1px),
+            linear-gradient(to bottom, rgba(0, 0, 0, 0.24) 1px, transparent 1px);
         background-size: calc(100% / 96) calc(100% / 48);
     }
-    .code-editor {
+    .layer-item {
+        cursor: pointer;
+        transition: background-color 0.1s ease;
+    }
+    .layer-item.active {
+        background-color: #e7f1ff;
+        color: #084298;
+        border-color: #b6d4fe;
+    }
+    .colour-swatch {
+        width: 22px;
+        height: 22px;
+        border-radius: 4px;
+        border: 1px solid rgba(0, 0, 0, 0.3);
+        cursor: pointer;
+        padding: 0;
+    }
+    .code-mono {
         font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-        font-size: 0.85rem;
+        font-size: 0.84rem;
     }
 </style>
 {% endblock %}
 
 {% block content %}
-    <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
-        <h2 class="mb-0">{% if page %}Edit Page: {{ page.label }}{% else %}Create Custom Page{% endif %}</h2>
-        <a href="{{ url_for('main.admin_pages') }}" class="btn btn-outline-secondary">&larr; Back to Custom Pages</a>
-    </div>
-
-    <form method="POST" class="row g-4">
-        <!-- Left column: Live 96x48 Preview + Metadata -->
-        <div class="col-12 col-lg-5">
-            <div class="card shadow-sm mb-3">
-                <div class="card-header">
-                    <strong>Live 96&times;48 Preview</strong>
-                </div>
-                <div class="card-body">
-                    <div class="led-preview-bezel mb-2">
-                        <div class="led-preview-screen">
-                            <canvas id="pagePreviewCanvas" width="96" height="48"></canvas>
-                            <div class="led-preview-grid"></div>
-                        </div>
-                    </div>
-                    <div id="previewError" class="small text-danger mb-2"></div>
-                    <label for="sampleData" class="form-label small text-muted mb-1">Preview Variables (JSON, not saved)</label>
-                    <textarea id="sampleData" class="form-control code-editor" rows="3">{"message": "Hello world!", "time": "21:45", "date": "Sat 19 Dec", "temp": "14°C"}</textarea>
-                </div>
+    <form method="POST" id="pageStudioForm">
+        <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+            <div>
+                <h2 class="mb-0">{% if page %}Edit Page: {{ page.label }}{% else %}Visual Page Studio{% endif %}</h2>
+                <div class="text-muted small">Click and drag elements directly on the 96&times;48 LED grid &middot; Arrow keys nudge by 1px</div>
             </div>
-
-            <div class="card shadow-sm">
-                <div class="card-header"><strong>Page Details</strong></div>
-                <div class="card-body row g-3">
-                    <div class="col-12">
-                        <label for="label" class="form-label">Display Label</label>
-                        <input type="text" class="form-control" id="label" name="label" maxlength="64"
-                            value="{{ form_data.get('label', page.label if page else '') }}"
-                            placeholder="e.g. Bin Collection" required>
-                    </div>
-                    <div class="col-12">
-                        <label for="slug" class="form-label">Slug (mode ID)</label>
-                        <input type="text" class="form-control code-editor" id="slug" name="slug" maxlength="64"
-                            value="{{ form_data.get('slug', page.slug if page else '') }}"
-                            placeholder="e.g. bin_day" required>
-                        <div class="form-text">Lowercase letters, numbers, <code>_</code> or <code>-</code>.</div>
-                    </div>
-                    <div class="col-6">
-                        <label for="refresh_seconds" class="form-label">Refresh (sec)</label>
-                        <input type="number" class="form-control" id="refresh_seconds" name="refresh_seconds" min="5" max="86400"
-                            value="{{ form_data.get('refresh_seconds', page.refresh_seconds if page else 60) }}">
-                    </div>
-                    <div class="col-6">
-                        <label class="form-label d-block">Board Sizes</label>
-                        {% set active_sizes = page.sizes if page else ['large'] %}
-                        <div class="form-check form-check-inline">
-                            <input class="form-check-input" type="checkbox" name="sizes" value="large" id="size_large" {% if 'large' in active_sizes %}checked{% endif %}>
-                            <label class="form-check-label" for="size_large">large</label>
-                        </div>
-                        <div class="form-check form-check-inline">
-                            <input class="form-check-input" type="checkbox" name="sizes" value="small" id="size_small" {% if 'small' in active_sizes %}checked{% endif %}>
-                            <label class="form-check-label" for="size_small">small</label>
-                        </div>
-                    </div>
-                    <div class="col-12">
-                        <div class="form-check form-switch">
-                            <input class="form-check-input" type="checkbox" id="enabled" name="enabled" {% if not page or page.enabled %}checked{% endif %}>
-                            <label class="form-check-label" for="enabled">Enabled (broadcast in manifest to all boards)</label>
-                        </div>
-                    </div>
-                </div>
+            <div class="d-flex gap-2">
+                <a href="{{ url_for('main.admin_pages') }}" class="btn btn-outline-secondary">&larr; Back</a>
+                <button type="submit" class="btn btn-primary">Save &amp; Broadcast to All Boards</button>
             </div>
         </div>
 
-        <!-- Right column: Layout JSON + Optional Data Source -->
-        <div class="col-12 col-lg-7">
-            <div class="card shadow-sm mb-3">
-                <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
-                    <strong>Layout Blueprint (JSON)</strong>
-                    <div class="btn-group btn-group-sm">
-                        <button type="button" class="btn btn-outline-secondary preset-btn" data-preset="card">Header Card</button>
-                        <button type="button" class="btn btn-outline-secondary preset-btn" data-preset="api">API Value</button>
-                        <button type="button" class="btn btn-outline-secondary preset-btn" data-preset="qr">QR Card</button>
+        <div class="row g-4">
+            <!-- LEFT COLUMN: Interactive 96x48 Canvas + Add Toolbar + Layers -->
+            <div class="col-12 col-lg-7">
+                <div class="card shadow-sm mb-3">
+                    <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
+                        <div class="d-flex align-items-center gap-2 flex-wrap">
+                            <strong>Add Element:</strong>
+                            <div class="btn-group btn-group-sm">
+                                <button type="button" class="btn btn-outline-primary" id="addTextBtn">+ Text</button>
+                                <button type="button" class="btn btn-outline-primary" id="addRectBtn">+ Box</button>
+                                <button type="button" class="btn btn-outline-primary" id="addLineBtn">+ Line</button>
+                                <button type="button" class="btn btn-outline-primary" id="addQrBtn">+ QR</button>
+                            </div>
+                        </div>
+                        <div class="dropdown">
+                            <button class="btn btn-sm btn-outline-secondary dropdown-toggle" type="button" data-bs-toggle="dropdown">
+                                Starter Templates
+                            </button>
+                            <ul class="dropdown-menu dropdown-menu-end">
+                                <li><button class="dropdown-item preset-btn" type="button" data-preset="card">Header Notice Card</button></li>
+                                <li><button class="dropdown-item preset-btn" type="button" data-preset="api">Big Live Value</button></li>
+                                <li><button class="dropdown-item preset-btn" type="button" data-preset="split">Two-Row Split</button></li>
+                                <li><button class="dropdown-item preset-btn" type="button" data-preset="qr">QR Code Card</button></li>
+                            </ul>
+                        </div>
+                    </div>
+                    <div class="card-body">
+                        <div class="led-studio-bezel mb-2">
+                            <div class="led-studio-screen">
+                                <canvas id="studioCanvas" width="96" height="48"></canvas>
+                                <div class="led-studio-grid"></div>
+                            </div>
+                        </div>
+                        <div class="d-flex justify-content-between align-items-center small text-muted flex-wrap gap-2">
+                            <span id="cursorCoords">Cursor: —</span>
+                            <div class="form-check form-switch mb-0">
+                                <input class="form-check-input" type="checkbox" id="showGuidesToggle" checked>
+                                <label class="form-check-label" for="showGuidesToggle">Show selection handles</label>
+                            </div>
+                        </div>
                     </div>
                 </div>
-                <div class="card-body">
-                    <textarea id="layoutJson" name="layout_json" class="form-control code-editor" rows="13" required>{{ default_layout_json }}</textarea>
-                    <div class="form-text mt-2">
-                        Supported elements:
-                        <code>text</code> (<code>x, y, font: 4x6|5x8|10x20, colour, value, align</code>),
-                        <code>line</code> (<code>x1, y1, x2, y2, colour, width</code>),
-                        <code>rect</code> (<code>x, y, w, h, fill, outline</code>),
-                        <code>qr</code> (<code>x, y, size, value</code>).
+
+                <!-- Layers Panel -->
+                <div class="card shadow-sm mb-3">
+                    <div class="card-header d-flex justify-content-between align-items-center">
+                        <strong>Layers (Back &rarr; Front)</strong>
+                        <span class="small text-muted" id="layerCountBadge">0 elements</span>
+                    </div>
+                    <ul class="list-group list-group-flush" id="layersList"></ul>
+                </div>
+
+                <!-- Data Source & Variables Builder -->
+                <div class="card shadow-sm">
+                    <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
+                        <strong>Live Data &amp; Variables (Optional)</strong>
+                        <button type="button" class="btn btn-sm btn-outline-primary" id="addVarRowBtn">+ Add Variable</button>
+                    </div>
+                    <div class="card-body">
+                        <div class="row g-2 mb-3">
+                            <div class="col-md-8">
+                                <label for="dsUrl" class="form-label small mb-1">JSON API URL (optional)</label>
+                                <input type="url" id="dsUrl" class="form-control form-control-sm code-mono" placeholder="https://api.example.com/status">
+                            </div>
+                            <div class="col-6 col-md-2">
+                                <label for="dsTtl" class="form-label small mb-1">Cache (sec)</label>
+                                <input type="number" id="dsTtl" class="form-control form-control-sm" min="10" value="300">
+                            </div>
+                            <div class="col-6 col-md-2 d-flex align-items-end">
+                                <button type="button" class="btn btn-sm btn-outline-secondary w-100" id="testFetchBtn">Test API</button>
+                            </div>
+                        </div>
+                        <div id="fetchFeedback" class="small mb-2"></div>
+
+                        <div class="small text-muted mb-2">
+                            Built-in variables (always available):
+                            <code>&#123;&#123; time &#125;&#125;</code>,
+                            <code>&#123;&#123; date &#125;&#125;</code>,
+                            <code>&#123;&#123; board_id &#125;&#125;</code>,
+                            <code>&#123;&#123; lat &#125;&#125;</code>,
+                            <code>&#123;&#123; lon &#125;&#125;</code>
+                        </div>
+
+                        <div id="varRowsContainer" class="d-flex flex-column gap-2"></div>
                     </div>
                 </div>
             </div>
 
-            <div class="card shadow-sm mb-3">
-                <div class="card-header"><strong>Data Source (Optional JSON)</strong></div>
-                <div class="card-body">
-                    <textarea id="dataSourceJson" name="data_source_json" class="form-control code-editor" rows="5" placeholder='{"url": "https://api.example.com/status", "ttl": 300, "fields": {"message": "data.text"}}'>{% if form_data.get('data_source_json') %}{{ form_data.get('data_source_json') }}{% elif page and page.data_source %}{{ page.data_source | tojson(indent=2) }}{% endif %}</textarea>
-                    <div class="form-text">
-                        Boards fetch this URL periodically and substitute <code>&#123;&#123; field &#125;&#125;</code> variables using dot-paths. Built-in vars: <code>time</code>, <code>date</code>, <code>board_id</code>, <code>lat</code>, <code>lon</code>.
+            <!-- RIGHT COLUMN: Selected Element Inspector + Page Metadata -->
+            <div class="col-12 col-lg-5">
+                <!-- Element Inspector -->
+                <div class="card shadow-sm mb-3">
+                    <div class="card-header d-flex justify-content-between align-items-center">
+                        <strong id="inspectorTitle">Element Properties</strong>
+                        <div class="btn-group btn-group-sm d-none" id="inspectorActions">
+                            <button type="button" class="btn btn-outline-secondary" id="dupSelectedBtn" title="Duplicate">Duplicate</button>
+                            <button type="button" class="btn btn-outline-danger" id="delSelectedBtn" title="Delete">Delete</button>
+                        </div>
+                    </div>
+                    <div class="card-body" id="inspectorBody">
+                        <div class="text-muted small text-center py-3">
+                            Click an element on the LED screen (or add one above) to edit its properties.
+                        </div>
                     </div>
                 </div>
-            </div>
 
-            <div class="d-flex justify-content-end gap-2">
-                <a href="{{ url_for('main.admin_pages') }}" class="btn btn-outline-secondary">Cancel</a>
-                <button type="submit" class="btn btn-primary">Save &amp; Broadcast to All Boards</button>
+                <!-- Page Metadata -->
+                <div class="card shadow-sm mb-3">
+                    <div class="card-header"><strong>Page Settings</strong></div>
+                    <div class="card-body row g-3">
+                        <div class="col-12">
+                            <label for="label" class="form-label">Display Name</label>
+                            <input type="text" class="form-control" id="label" name="label" maxlength="64"
+                                value="{{ form_data.get('label', page.label if page else '') }}"
+                                placeholder="e.g. Bin Collection" required>
+                        </div>
+                        <div class="col-12">
+                            <label for="slug" class="form-label">Page ID (slug)</label>
+                            <input type="text" class="form-control code-mono" id="slug" name="slug" maxlength="64"
+                                value="{{ form_data.get('slug', page.slug if page else '') }}"
+                                placeholder="e.g. bin_day" required>
+                            <div class="form-text">Lowercase letters, numbers, <code>_</code> or <code>-</code>.</div>
+                        </div>
+                        <div class="col-6">
+                            <label for="refresh_seconds" class="form-label">Refresh (sec)</label>
+                            <input type="number" class="form-control" id="refresh_seconds" name="refresh_seconds" min="5" max="86400"
+                                value="{{ form_data.get('refresh_seconds', page.refresh_seconds if page else 60) }}">
+                        </div>
+                        <div class="col-6">
+                            <label class="form-label d-block">Board Sizes</label>
+                            {% set active_sizes = page.sizes if page else ['large'] %}
+                            <div class="form-check form-check-inline">
+                                <input class="form-check-input" type="checkbox" name="sizes" value="large" id="size_large" {% if 'large' in active_sizes %}checked{% endif %}>
+                                <label class="form-check-label" for="size_large">large</label>
+                            </div>
+                            <div class="form-check form-check-inline">
+                                <input class="form-check-input" type="checkbox" name="sizes" value="small" id="size_small" {% if 'small' in active_sizes %}checked{% endif %}>
+                                <label class="form-check-label" for="size_small">small</label>
+                            </div>
+                        </div>
+                        <div class="col-12">
+                            <div class="form-check form-switch">
+                                <input class="form-check-input" type="checkbox" id="enabled" name="enabled" {% if not page or page.enabled %}checked{% endif %}>
+                                <label class="form-check-label" for="enabled">Enabled (broadcast to all boards)</label>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Collapsible Advanced Raw JSON (synced automatically) -->
+                <div class="accordion" id="rawJsonAccordion">
+                    <div class="accordion-item">
+                        <h2 class="accordion-header">
+                            <button class="accordion-button collapsed py-2 small text-muted" type="button" data-bs-toggle="collapse" data-bs-target="#rawJsonCollapse">
+                                Advanced: View / Import Raw JSON
+                            </button>
+                        </h2>
+                        <div id="rawJsonCollapse" class="accordion-collapse collapse" data-bs-parent="#rawJsonAccordion">
+                            <div class="accordion-body">
+                                <label for="layoutJsonInput" class="form-label small mb-1">Layout JSON</label>
+                                <textarea id="layoutJsonInput" name="layout_json" class="form-control code-mono mb-2" rows="7"></textarea>
+                                <button type="button" class="btn btn-sm btn-outline-secondary" id="applyRawJsonBtn">Apply JSON to Visual Editor</button>
+                                <input type="hidden" id="dataSourceJsonInput" name="data_source_json">
+                            </div>
+                        </div>
+                    </div>
+                </div>
             </div>
         </div>
     </form>
@@ -154,38 +248,113 @@
 
 {% block scripts %}
 <script>
-    const canvas = document.getElementById('pagePreviewCanvas');
-    const ctx = canvas.getContext('2d');
-    const layoutEl = document.getElementById('layoutJson');
-    const sampleEl = document.getElementById('sampleData');
-    const errEl = document.getElementById('previewError');
-
-    let fontData = null;
-    fetch('/static/font_4x6.json')
-        .then(r => r.json())
-        .then(data => { fontData = data; renderPreview(); })
-        .catch(() => renderPreview());
+    const INITIAL_LAYOUT = {{ default_layout_json | safe }};
+    const INITIAL_DATA_SOURCE = {% if form_data.get('data_source_json') %}{{ form_data.get('data_source_json') | safe }}{% elif page and page.data_source %}{{ page.data_source | tojson }}{% else %}null{% endif %};
+{% raw %}
+    const LED_SWATCHES = ['#f67319', '#06ea31', '#21e3fd', '#fcee46', '#fd4822', '#ffffff', '#ef4444', '#a855f7', '#1f2937'];
+    const BUILTIN_VARS = {
+        time: '21:45',
+        date: 'Sat 19 Dec',
+        board_id: 'board-01',
+        lat: '55.02',
+        lon: '-1.43',
+    };
 
     const PRESETS = {
         card: [
-            { type: "rect", x: 0, y: 0, w: 96, h: 9, fill: "#1f2937" },
-            { type: "text", x: 2, y: 2, font: "4x6", colour: "#06ea31", value: "NOTICE" },
-            { type: "line", x1: 0, y1: 10, x2: 95, y2: 10, colour: "#f67319" },
-            { type: "text", x: 48, y: 20, font: "5x8", colour: "#ffffff", align: "center", value: "{{ message }}" },
-            { type: "text", x: 48, y: 38, font: "4x6", colour: "#21e3fd", align: "center", value: "{{ date }}" }
+            { type: 'rect', x: 0, y: 0, w: 96, h: 9, fill: '#1f2937' },
+            { type: 'text', x: 2, y: 2, font: '4x6', colour: '#06ea31', align: 'left', value: 'NOTICE' },
+            { type: 'line', x1: 0, y1: 10, x2: 95, y2: 10, colour: '#f67319', width: 1 },
+            { type: 'text', x: 48, y: 20, font: '5x8', colour: '#ffffff', align: 'center', value: '{{ message }}' },
+            { type: 'text', x: 48, y: 38, font: '4x6', colour: '#21e3fd', align: 'center', value: '{{ date }}' }
         ],
         api: [
-            { type: "text", x: 2, y: 2, font: "4x6", colour: "#06ea31", value: "LIVE STATUS" },
-            { type: "line", x1: 0, y1: 9, x2: 95, y2: 9, colour: "#333333" },
-            { type: "text", x: 48, y: 18, font: "10x20", colour: "#f67319", align: "center", value: "{{ temp }}" },
-            { type: "text", x: 48, y: 40, font: "4x6", colour: "#21e3fd", align: "center", value: "Updated {{ time }}" }
+            { type: 'text', x: 2, y: 2, font: '4x6', colour: '#06ea31', align: 'left', value: 'LIVE STATUS' },
+            { type: 'line', x1: 0, y1: 9, x2: 95, y2: 9, colour: '#333333', width: 1 },
+            { type: 'text', x: 48, y: 15, font: '10x20', colour: '#f67319', align: 'center', value: '{{ value }}' },
+            { type: 'text', x: 48, y: 40, font: '4x6', colour: '#21e3fd', align: 'center', value: 'Updated {{ time }}' }
+        ],
+        split: [
+            { type: 'text', x: 2, y: 2, font: '4x6', colour: '#06ea31', align: 'left', value: 'TOP METRIC' },
+            { type: 'text', x: 94, y: 11, font: '5x8', colour: '#f67319', align: 'right', value: '{{ top_val }}' },
+            { type: 'line', x1: 0, y1: 23, x2: 95, y2: 23, colour: '#333333', width: 1 },
+            { type: 'text', x: 2, y: 27, font: '4x6', colour: '#21e3fd', align: 'left', value: 'BOTTOM METRIC' },
+            { type: 'text', x: 94, y: 36, font: '5x8', colour: '#fcee46', align: 'right', value: '{{ bottom_val }}' }
         ],
         qr: [
-            { type: "qr", x: 2, y: 2, size: 44, value: "https://dash.rubenp.com" },
-            { type: "text", x: 50, y: 10, font: "4x6", colour: "#06ea31", value: "SCAN ME" },
-            { type: "text", x: 50, y: 22, font: "4x6", colour: "#ffffff", value: "{{ message }}" }
+            { type: 'qr', x: 2, y: 2, size: 44, value: 'https://dash.rubenp.com' },
+            { type: 'text', x: 50, y: 10, font: '4x6', colour: '#06ea31', align: 'left', value: 'SCAN ME' },
+            { type: 'text', x: 50, y: 22, font: '4x6', colour: '#ffffff', align: 'left', value: '{{ message }}' }
         ]
     };
+
+    const canvas = document.getElementById('studioCanvas');
+    const ctx = canvas.getContext('2d');
+    const layersListEl = document.getElementById('layersList');
+    const layerCountBadge = document.getElementById('layerCountBadge');
+    const inspectorTitle = document.getElementById('inspectorTitle');
+    const inspectorActions = document.getElementById('inspectorActions');
+    const inspectorBody = document.getElementById('inspectorBody');
+    const layoutJsonInput = document.getElementById('layoutJsonInput');
+    const dataSourceJsonInput = document.getElementById('dataSourceJsonInput');
+    const showGuidesToggle = document.getElementById('showGuidesToggle');
+    const cursorCoordsEl = document.getElementById('cursorCoords');
+    const dsUrlEl = document.getElementById('dsUrl');
+    const dsTtlEl = document.getElementById('dsTtl');
+    const varRowsContainer = document.getElementById('varRowsContainer');
+    const fetchFeedback = document.getElementById('fetchFeedback');
+    const labelInput = document.getElementById('label');
+    const slugInput = document.getElementById('slug');
+
+    // Auto-fill slug from label when creating a new page
+    let slugTouched = Boolean(slugInput.value);
+    slugInput.addEventListener('input', () => { slugTouched = true; });
+    labelInput.addEventListener('input', () => {
+        if (!slugTouched) {
+            slugInput.value = labelInput.value
+                .toLowerCase()
+                .replace(/[^a-z0-9]+/g, '_')
+                .replace(/^_+|_+$/g, '')
+                .slice(0, 64);
+        }
+    });
+
+    // Load all 3 genuine BDF bitmap fonts
+    const fonts = { '4x6': null, '5x8': null, '10x20': null };
+    Promise.all([
+        fetch('/static/font_4x6.json').then(r => r.json()).then(d => { fonts['4x6'] = d; }).catch(() => {}),
+        fetch('/static/font_5x8.json').then(r => r.json()).then(d => { fonts['5x8'] = d; }).catch(() => {}),
+        fetch('/static/font_10x20.json').then(r => r.json()).then(d => { fonts['10x20'] = d; }).catch(() => {}),
+    ]).then(() => renderStudio());
+
+    let elements = Array.isArray(INITIAL_LAYOUT) ? JSON.parse(JSON.stringify(INITIAL_LAYOUT)) : [];
+    let selectedIdx = elements.length > 0 ? 0 : -1;
+    let varRows = []; // [{ name, path, sample }]
+    let dragState = null;
+
+    // Initialize Data Source & sample variable rows
+    if (INITIAL_DATA_SOURCE && typeof INITIAL_DATA_SOURCE === 'object') {
+        dsUrlEl.value = INITIAL_DATA_SOURCE.url || '';
+        dsTtlEl.value = INITIAL_DATA_SOURCE.ttl || 300;
+        const fields = INITIAL_DATA_SOURCE.fields || {};
+        for (const [k, v] of Object.entries(fields)) {
+            varRows.push({ name: k, path: String(v), sample: 'Sample' });
+        }
+    }
+    if (varRows.length === 0) {
+        varRows.push({ name: 'message', path: 'data.message', sample: 'Hello world!' });
+        varRows.push({ name: 'value', path: 'data.value', sample: '14°' });
+    }
+
+    function getPreviewVariables() {
+        const vars = { ...BUILTIN_VARS };
+        for (const row of varRows) {
+            if (row.name.trim()) {
+                vars[row.name.trim()] = row.sample;
+            }
+        }
+        return vars;
+    }
 
     function substitute(str, vars) {
         return String(str ?? '').replace(/\{\{\s*([\w.-]+)\s*\}\}/g, (_, key) => {
@@ -193,100 +362,894 @@
         });
     }
 
-    function drawBitmapText(text, x, y, colour, align) {
-        const glyphs = fontData ? fontData.glyphs : null;
-        const measure = s => glyphs
-            ? [...s].reduce((sum, ch) => sum + ((glyphs[ch] || { w: 4 }).w), 0)
-            : s.length * 4;
+    function getFontMetrics(fontName) {
+        const key = ['4x6', '5x8', '10x20'].includes(fontName) ? fontName : '4x6';
+        const f = fonts[key];
+        const fallbackW = key === '10x20' ? 10 : key === '5x8' ? 5 : 4;
+        const fallbackH = key === '10x20' ? 20 : key === '5x8' ? 8 : 6;
+        return { key, data: f, defaultW: f ? f.default_w : fallbackW, height: f ? f.height : fallbackH };
+    }
 
-        let curX = x;
-        if (align === 'center') curX = Math.floor(x - measure(text) / 2);
-        else if (align === 'right') curX = Math.floor(x - measure(text));
+    function measureText(text, fontName) {
+        const { data, defaultW, height } = getFontMetrics(fontName);
+        if (!data) return { w: Math.max(4, text.length * defaultW), h: height };
+        let w = 0;
+        for (const ch of text) {
+            const g = data.glyphs[ch] || data.glyphs['?'];
+            w += g ? g.w : defaultW;
+        }
+        return { w: Math.max(4, w), h: height };
+    }
+
+    function drawBitmapText(text, x, y, fontName, colour, align) {
+        const { data, defaultW, height } = getFontMetrics(fontName);
+        const dim = measureText(text, fontName);
+        let startX = x;
+        if (align === 'center') startX = Math.floor(x - dim.w / 2);
+        else if (align === 'right') startX = Math.floor(x - dim.w);
 
         ctx.fillStyle = colour || '#ffffff';
-        if (!glyphs) {
-            ctx.font = '6px monospace';
+        if (!data) {
+            ctx.font = `${height}px monospace`;
             ctx.textBaseline = 'top';
-            ctx.fillText(text, curX, y);
-            return;
+            ctx.fillText(text, startX, y);
+            return { x: startX, y, w: dim.w, h: dim.h };
         }
+
+        let curX = startX;
         for (const ch of text) {
-            const g = glyphs[ch] || glyphs['?'];
+            const g = data.glyphs[ch] || data.glyphs['?'];
             if (g) {
+                const gw = g.gw || defaultW;
                 for (let r = 0; r < g.r.length; r++) {
-                    for (let c = 0; c < 4; c++) {
-                        if ((g.r[r] >> (3 - c)) & 1) {
+                    const bits = g.r[r];
+                    for (let c = 0; c < gw; c++) {
+                        if ((bits >> (gw - 1 - c)) & 1) {
                             ctx.fillRect(curX + c, y + r, 1, 1);
                         }
                     }
                 }
                 curX += g.w;
             } else {
-                curX += 4;
+                curX += defaultW;
             }
+        }
+        return { x: startX, y, w: dim.w, h: dim.h };
+    }
+
+    function drawPixelLine(x0, y0, x1, y1, colour, width = 1) {
+        ctx.fillStyle = colour || '#ffffff';
+        let dx = Math.abs(x1 - x0), sx = x0 < x1 ? 1 : -1;
+        let dy = -Math.abs(y1 - y0), sy = y0 < y1 ? 1 : -1;
+        let err = dx + dy;
+        let cx = x0, cy = y0;
+        const thickness = Math.max(1, width);
+        const offset = Math.floor(thickness / 2);
+        while (true) {
+            ctx.fillRect(cx - offset, cy - offset, thickness, thickness);
+            if (cx === x1 && cy === y1) break;
+            const e2 = 2 * err;
+            if (e2 >= dy) { err += dy; cx += sx; }
+            if (e2 <= dx) { err += dx; cy += sy; }
         }
     }
 
-    function renderPreview() {
+    function getElementBounds(el, vars) {
+        if (el.type === 'rect') {
+            return { x: el.x || 0, y: el.y || 0, w: Math.max(1, el.w || 1), h: Math.max(1, el.h || 1) };
+        }
+        if (el.type === 'qr') {
+            const s = Math.max(16, el.size || 32);
+            return { x: el.x || 0, y: el.y || 0, w: s, h: s };
+        }
+        if (el.type === 'line') {
+            const minX = Math.min(el.x1 || 0, el.x2 || 0);
+            const minY = Math.min(el.y1 || 0, el.y2 || 0);
+            const maxX = Math.max(el.x1 || 0, el.x2 || 0);
+            const maxY = Math.max(el.y1 || 0, el.y2 || 0);
+            return { x: minX, y: minY, w: Math.max(1, maxX - minX + 1), h: Math.max(1, maxY - minY + 1) };
+        }
+        if (el.type === 'text') {
+            const rendered = substitute(el.value || '', vars) || (el.value || 'Text');
+            const dim = measureText(rendered, el.font || '4x6');
+            let bx = el.x || 0;
+            if (el.align === 'center') bx = Math.floor(bx - dim.w / 2);
+            else if (el.align === 'right') bx = Math.floor(bx - dim.w);
+            return { x: bx, y: el.y || 0, w: dim.w, h: dim.h };
+        }
+        return { x: 0, y: 0, w: 4, h: 4 };
+    }
+
+    function syncFormFields() {
+        layoutJsonInput.value = JSON.stringify(elements, null, 2);
+
+        const url = dsUrlEl.value.trim();
+        const fields = {};
+        for (const r of varRows) {
+            if (r.name.trim() && r.path.trim()) {
+                fields[r.name.trim()] = r.path.trim();
+            }
+        }
+        if (url) {
+            dataSourceJsonInput.value = JSON.stringify({
+                url,
+                ttl: Math.max(10, parseInt(dsTtlEl.value, 10) || 300),
+                fields,
+            });
+        } else {
+            dataSourceJsonInput.value = '';
+        }
+    }
+
+    function renderCanvas() {
         ctx.fillStyle = '#000000';
         ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-        let layout = [];
-        let vars = {};
-        try {
-            layout = JSON.parse(layoutEl.value || '[]');
-            if (!Array.isArray(layout)) throw new Error('Layout must be a JSON array');
-            vars = JSON.parse(sampleEl.value || '{}');
-            errEl.textContent = '';
-        } catch (err) {
-            errEl.textContent = `JSON error: ${err.message}`;
-            return;
-        }
+        const vars = getPreviewVariables();
 
-        for (const el of layout) {
-            const type = el.type;
-            if (type === 'rect') {
+        for (const el of elements) {
+            if (el.type === 'rect') {
+                const x = Math.round(el.x || 0), y = Math.round(el.y || 0);
+                const w = Math.max(1, Math.round(el.w || 1)), h = Math.max(1, Math.round(el.h || 1));
                 if (el.fill) {
                     ctx.fillStyle = el.fill;
-                    ctx.fillRect(el.x || 0, el.y || 0, el.w || 1, el.h || 1);
+                    ctx.fillRect(x, y, w, h);
                 }
                 if (el.outline) {
-                    ctx.strokeStyle = el.outline;
-                    ctx.strokeRect((el.x || 0) + 0.5, (el.y || 0) + 0.5, (el.w || 1) - 1, (el.h || 1) - 1);
+                    ctx.fillStyle = el.outline;
+                    ctx.fillRect(x, y, w, 1);
+                    ctx.fillRect(x, y + h - 1, w, 1);
+                    ctx.fillRect(x, y, 1, h);
+                    ctx.fillRect(x + w - 1, y, 1, h);
                 }
-            } else if (type === 'line') {
-                ctx.strokeStyle = el.colour || '#ffffff';
-                ctx.lineWidth = el.width || 1;
-                ctx.beginPath();
-                ctx.moveTo((el.x1 || 0) + 0.5, (el.y1 || 0) + 0.5);
-                ctx.lineTo((el.x2 || 0) + 0.5, (el.y2 || 0) + 0.5);
-                ctx.stroke();
-            } else if (type === 'text') {
-                const txt = substitute(el.value, vars);
-                drawBitmapText(txt, el.x || 0, el.y || 0, el.colour || '#ffffff', el.align || 'left');
-            } else if (type === 'qr') {
-                const s = el.size || 32;
+            } else if (el.type === 'line') {
+                drawPixelLine(
+                    Math.round(el.x1 || 0),
+                    Math.round(el.y1 || 0),
+                    Math.round(el.x2 || 0),
+                    Math.round(el.y2 || 0),
+                    el.colour || '#ffffff',
+                    el.width || 1
+                );
+            } else if (el.type === 'text') {
+                const txt = substitute(el.value || '', vars);
+                drawBitmapText(
+                    txt,
+                    Math.round(el.x || 0),
+                    Math.round(el.y || 0),
+                    el.font || '4x6',
+                    el.colour || '#ffffff',
+                    el.align || 'left'
+                );
+            } else if (el.type === 'qr') {
+                const x = Math.round(el.x || 0), y = Math.round(el.y || 0);
+                const s = Math.max(16, Math.round(el.size || 32));
                 ctx.fillStyle = '#ffffff';
-                ctx.fillRect(el.x || 0, el.y || 0, s, s);
+                ctx.fillRect(x, y, s, s);
                 ctx.fillStyle = '#000000';
-                ctx.fillRect((el.x || 0) + 2, (el.y || 0) + 2, s - 4, s - 4);
-                drawBitmapText('QR', (el.x || 0) + Math.floor(s / 2), (el.y || 0) + Math.floor(s / 2) - 3, '#ffffff', 'center');
+                ctx.fillRect(x + 2, y + 2, s - 4, s - 4);
+                // Finder corner squares for a realistic QR preview
+                for (const [fx, fy] of [[x + 3, y + 3], [x + s - 8, y + 3], [x + 3, y + s - 8]]) {
+                    ctx.fillStyle = '#ffffff';
+                    ctx.fillRect(fx, fy, 5, 5);
+                    ctx.fillStyle = '#000000';
+                    ctx.fillRect(fx + 1, fy + 1, 3, 3);
+                    ctx.fillStyle = '#ffffff';
+                    ctx.fillRect(fx + 2, fy + 2, 1, 1);
+                }
+            }
+        }
+
+        // Draw selection overlay & handles
+        if (showGuidesToggle.checked && selectedIdx >= 0 && selectedIdx < elements.length) {
+            const sel = elements[selectedIdx];
+            ctx.fillStyle = 'rgba(33, 227, 253, 0.9)';
+            if (sel.type === 'line') {
+                // Endpoint handles
+                ctx.fillRect((sel.x1 || 0) - 1, (sel.y1 || 0) - 1, 3, 3);
+                ctx.fillRect((sel.x2 || 0) - 1, (sel.y2 || 0) - 1, 3, 3);
+            } else {
+                const b = getElementBounds(sel, vars);
+                // Dashed 1px cyan selection border
+                for (let px = b.x - 1; px <= b.x + b.w; px += 2) {
+                    ctx.fillRect(px, b.y - 1, 1, 1);
+                    ctx.fillRect(px, b.y + b.h, 1, 1);
+                }
+                for (let py = b.y - 1; py <= b.y + b.h; py += 2) {
+                    ctx.fillRect(b.x - 1, py, 1, 1);
+                    ctx.fillRect(b.x + b.w, py, 1, 1);
+                }
+                // Resize handle on bottom-right for rect & qr
+                if (sel.type === 'rect' || sel.type === 'qr') {
+                    ctx.fillStyle = '#f67319';
+                    ctx.fillRect(b.x + b.w - 1, b.y + b.h - 1, 2, 2);
+                }
             }
         }
     }
 
+    function summarizeElement(el) {
+        if (el.type === 'text') return `Text (${el.font || '4x6'}): "${el.value || ''}"`;
+        if (el.type === 'rect') return `Box (${el.w}×${el.h} at ${el.x},${el.y})`;
+        if (el.type === 'line') return `Line (${el.x1},${el.y1} → ${el.x2},${el.y2})`;
+        if (el.type === 'qr') return `QR (${el.size}px): "${el.value || ''}"`;
+        return el.type;
+    }
+
+    function renderLayersList() {
+        layerCountBadge.textContent = `${elements.length} element${elements.length === 1 ? '' : 's'}`;
+        layersListEl.innerHTML = '';
+
+        if (elements.length === 0) {
+            const empty = document.createElement('li');
+            empty.className = 'list-group-item text-muted small text-center py-3';
+            empty.textContent = 'No elements yet — use + Text, + Box, + Line, or + QR above.';
+            layersListEl.appendChild(empty);
+            return;
+        }
+
+        elements.forEach((el, idx) => {
+            const li = document.createElement('li');
+            li.className = `list-group-item d-flex justify-content-between align-items-center py-2 layer-item ${idx === selectedIdx ? 'active' : ''}`;
+
+            const labelSpan = document.createElement('span');
+            labelSpan.className = 'small text-truncate me-2';
+            labelSpan.textContent = `${idx + 1}. ${summarizeElement(el)}`;
+            li.appendChild(labelSpan);
+
+            const controls = document.createElement('div');
+            controls.className = 'btn-group btn-group-sm flex-shrink-0';
+
+            const upBtn = document.createElement('button');
+            upBtn.type = 'button';
+            upBtn.className = 'btn btn-outline-secondary py-0 px-2';
+            upBtn.innerHTML = '&uarr;';
+            upBtn.title = 'Move backward';
+            upBtn.disabled = idx === 0;
+            upBtn.addEventListener('click', e => {
+                e.stopPropagation();
+                [elements[idx - 1], elements[idx]] = [elements[idx], elements[idx - 1]];
+                if (selectedIdx === idx) selectedIdx = idx - 1;
+                else if (selectedIdx === idx - 1) selectedIdx = idx;
+                renderStudio();
+            });
+
+            const downBtn = document.createElement('button');
+            downBtn.type = 'button';
+            downBtn.className = 'btn btn-outline-secondary py-0 px-2';
+            downBtn.innerHTML = '&darr;';
+            downBtn.title = 'Bring forward';
+            downBtn.disabled = idx === elements.length - 1;
+            downBtn.addEventListener('click', e => {
+                e.stopPropagation();
+                [elements[idx + 1], elements[idx]] = [elements[idx], elements[idx + 1]];
+                if (selectedIdx === idx) selectedIdx = idx + 1;
+                else if (selectedIdx === idx + 1) selectedIdx = idx;
+                renderStudio();
+            });
+
+            controls.appendChild(upBtn);
+            controls.appendChild(downBtn);
+            li.appendChild(controls);
+
+            li.addEventListener('click', () => {
+                selectedIdx = idx;
+                renderStudio();
+            });
+
+            layersListEl.appendChild(li);
+        });
+    }
+
+    function buildColourPickerHTML(idPrefix, currentColour) {
+        const val = currentColour || '#ffffff';
+        const swatches = LED_SWATCHES.map(
+            c => `<button type="button" class="colour-swatch" data-target="${idPrefix}" data-colour="${c}" style="background:${c};" title="${c}"></button>`
+        ).join('');
+        return `
+            <div class="d-flex align-items-center gap-2 flex-wrap">
+                <input type="color" id="${idPrefix}" class="form-control form-control-color" value="${val}">
+                <div class="d-flex gap-1 flex-wrap">${swatches}</div>
+            </div>
+        `;
+    }
+
+    function renderInspector() {
+        if (selectedIdx < 0 || selectedIdx >= elements.length) {
+            inspectorTitle.textContent = 'Element Properties';
+            inspectorActions.classList.add('d-none');
+            inspectorBody.innerHTML = `
+                <div class="text-muted small text-center py-3">
+                    Click an element on the LED screen (or add one above) to edit its properties.
+                </div>`;
+            return;
+        }
+
+        const el = elements[selectedIdx];
+        inspectorActions.classList.remove('d-none');
+        inspectorTitle.textContent = `Edit ${el.type.toUpperCase()} (#${selectedIdx + 1})`;
+
+        const availableVars = ['time', 'date', 'board_id', ...varRows.map(r => r.name.trim()).filter(Boolean)];
+        const uniqueVars = [...new Set(availableVars)];
+
+        if (el.type === 'text') {
+            const varPills = uniqueVars.map(
+                v => `<button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2 insert-var-btn" data-var="${v}">+ &#123;&#123; ${v} &#125;&#125;</button>`
+            ).join('');
+
+            inspectorBody.innerHTML = `
+                <div class="mb-3">
+                    <label class="form-label small mb-1">Text / Template</label>
+                    <input type="text" id="insp_value" class="form-control" value="">
+                    <div class="d-flex flex-wrap gap-1 mt-2">${varPills}</div>
+                </div>
+                <div class="row g-2 mb-3">
+                    <div class="col-6">
+                        <label class="form-label small mb-1">Font Size</label>
+                        <select id="insp_font" class="form-select">
+                            <option value="4x6" ${(el.font || '4x6') === '4x6' ? 'selected' : ''}>Small (4×6)</option>
+                            <option value="5x8" ${el.font === '5x8' ? 'selected' : ''}>Medium (5×8)</option>
+                            <option value="10x20" ${el.font === '10x20' ? 'selected' : ''}>Large (10×20)</option>
+                        </select>
+                    </div>
+                    <div class="col-6">
+                        <label class="form-label small mb-1">Alignment</label>
+                        <select id="insp_align" class="form-select">
+                            <option value="left" ${(el.align || 'left') === 'left' ? 'selected' : ''}>Left</option>
+                            <option value="center" ${el.align === 'center' ? 'selected' : ''}>Center</option>
+                            <option value="right" ${el.align === 'right' ? 'selected' : ''}>Right</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="row g-2 mb-3">
+                    <div class="col-6">
+                        <label class="form-label small mb-1">X Position</label>
+                        <input type="number" id="insp_x" class="form-control" value="${el.x || 0}">
+                    </div>
+                    <div class="col-6">
+                        <label class="form-label small mb-1">Y Position</label>
+                        <input type="number" id="insp_y" class="form-control" value="${el.y || 0}">
+                    </div>
+                </div>
+                <div>
+                    <label class="form-label small mb-1">Colour</label>
+                    ${buildColourPickerHTML('insp_colour', el.colour || '#ffffff')}
+                </div>
+            `;
+
+            const valInput = document.getElementById('insp_value');
+            valInput.value = el.value || '';
+            valInput.addEventListener('input', () => {
+                el.value = valInput.value;
+                renderCanvas();
+                renderLayersList();
+                syncFormFields();
+            });
+            inspectorBody.querySelectorAll('.insert-var-btn').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    const token = `{{ ${btn.dataset.var} }}`;
+                    valInput.value = valInput.value ? `${valInput.value} ${token}` : token;
+                    el.value = valInput.value;
+                    valInput.focus();
+                    renderCanvas();
+                    renderLayersList();
+                    syncFormFields();
+                });
+            });
+            document.getElementById('insp_font').addEventListener('change', e => {
+                el.font = e.target.value;
+                renderCanvas();
+                renderLayersList();
+                syncFormFields();
+            });
+            document.getElementById('insp_align').addEventListener('change', e => {
+                el.align = e.target.value;
+                // Snap X helpfully when centering across full board
+                renderCanvas();
+                syncFormFields();
+            });
+            document.getElementById('insp_x').addEventListener('input', e => {
+                el.x = parseInt(e.target.value, 10) || 0;
+                renderCanvas();
+                syncFormFields();
+            });
+            document.getElementById('insp_y').addEventListener('input', e => {
+                el.y = parseInt(e.target.value, 10) || 0;
+                renderCanvas();
+                syncFormFields();
+            });
+            document.getElementById('insp_colour').addEventListener('input', e => {
+                el.colour = e.target.value;
+                renderCanvas();
+                syncFormFields();
+            });
+        } else if (el.type === 'rect') {
+            const hasFill = Boolean(el.fill);
+            const hasOutline = Boolean(el.outline);
+            inspectorBody.innerHTML = `
+                <div class="row g-2 mb-3">
+                    <div class="col-3">
+                        <label class="form-label small mb-1">X</label>
+                        <input type="number" id="insp_x" class="form-control" value="${el.x || 0}">
+                    </div>
+                    <div class="col-3">
+                        <label class="form-label small mb-1">Y</label>
+                        <input type="number" id="insp_y" class="form-control" value="${el.y || 0}">
+                    </div>
+                    <div class="col-3">
+                        <label class="form-label small mb-1">Width</label>
+                        <input type="number" id="insp_w" class="form-control" min="1" max="96" value="${el.w || 20}">
+                    </div>
+                    <div class="col-3">
+                        <label class="form-label small mb-1">Height</label>
+                        <input type="number" id="insp_h" class="form-control" min="1" max="48" value="${el.h || 10}">
+                    </div>
+                </div>
+                <div class="mb-3">
+                    <div class="form-check mb-1">
+                        <input class="form-check-input" type="checkbox" id="insp_has_fill" ${hasFill ? 'checked' : ''}>
+                        <label class="form-check-label small" for="insp_has_fill">Fill Background</label>
+                    </div>
+                    ${buildColourPickerHTML('insp_fill', el.fill || '#1f2937')}
+                </div>
+                <div>
+                    <div class="form-check mb-1">
+                        <input class="form-check-input" type="checkbox" id="insp_has_outline" ${hasOutline ? 'checked' : ''}>
+                        <label class="form-check-label small" for="insp_has_outline">Border Outline</label>
+                    </div>
+                    ${buildColourPickerHTML('insp_outline', el.outline || '#f67319')}
+                </div>
+            `;
+
+            const updateRect = () => {
+                el.x = parseInt(document.getElementById('insp_x').value, 10) || 0;
+                el.y = parseInt(document.getElementById('insp_y').value, 10) || 0;
+                el.w = Math.max(1, parseInt(document.getElementById('insp_w').value, 10) || 1);
+                el.h = Math.max(1, parseInt(document.getElementById('insp_h').value, 10) || 1);
+                el.fill = document.getElementById('insp_has_fill').checked ? document.getElementById('insp_fill').value : null;
+                el.outline = document.getElementById('insp_has_outline').checked ? document.getElementById('insp_outline').value : null;
+                renderCanvas();
+                renderLayersList();
+                syncFormFields();
+            };
+            ['insp_x', 'insp_y', 'insp_w', 'insp_h', 'insp_has_fill', 'insp_fill', 'insp_has_outline', 'insp_outline'].forEach(id => {
+                document.getElementById(id).addEventListener('input', updateRect);
+                document.getElementById(id).addEventListener('change', updateRect);
+            });
+        } else if (el.type === 'line') {
+            inspectorBody.innerHTML = `
+                <div class="d-flex gap-2 mb-3">
+                    <button type="button" class="btn btn-sm btn-outline-secondary flex-fill" id="makeHorizBtn">Full Horizontal Divider</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary flex-fill" id="makeVertBtn">Full Vertical Divider</button>
+                </div>
+                <div class="row g-2 mb-3">
+                    <div class="col-3">
+                        <label class="form-label small mb-1">X1</label>
+                        <input type="number" id="insp_x1" class="form-control" value="${el.x1 || 0}">
+                    </div>
+                    <div class="col-3">
+                        <label class="form-label small mb-1">Y1</label>
+                        <input type="number" id="insp_y1" class="form-control" value="${el.y1 || 0}">
+                    </div>
+                    <div class="col-3">
+                        <label class="form-label small mb-1">X2</label>
+                        <input type="number" id="insp_x2" class="form-control" value="${el.x2 || 95}">
+                    </div>
+                    <div class="col-3">
+                        <label class="form-label small mb-1">Y2</label>
+                        <input type="number" id="insp_y2" class="form-control" value="${el.y2 || 0}">
+                    </div>
+                </div>
+                <div class="mb-3">
+                    <label class="form-label small mb-1">Thickness (px)</label>
+                    <input type="number" id="insp_width" class="form-control" min="1" max="10" value="${el.width || 1}">
+                </div>
+                <div>
+                    <label class="form-label small mb-1">Colour</label>
+                    ${buildColourPickerHTML('insp_colour', el.colour || '#f67319')}
+                </div>
+            `;
+
+            const updateLine = () => {
+                el.x1 = parseInt(document.getElementById('insp_x1').value, 10) || 0;
+                el.y1 = parseInt(document.getElementById('insp_y1').value, 10) || 0;
+                el.x2 = parseInt(document.getElementById('insp_x2').value, 10) || 0;
+                el.y2 = parseInt(document.getElementById('insp_y2').value, 10) || 0;
+                el.width = Math.max(1, parseInt(document.getElementById('insp_width').value, 10) || 1);
+                el.colour = document.getElementById('insp_colour').value;
+                renderCanvas();
+                renderLayersList();
+                syncFormFields();
+            };
+            ['insp_x1', 'insp_y1', 'insp_x2', 'insp_y2', 'insp_width', 'insp_colour'].forEach(id => {
+                document.getElementById(id).addEventListener('input', updateLine);
+            });
+            document.getElementById('makeHorizBtn').addEventListener('click', () => {
+                el.x1 = 0; el.x2 = 95; el.y2 = el.y1;
+                renderStudio();
+            });
+            document.getElementById('makeVertBtn').addEventListener('click', () => {
+                el.y1 = 0; el.y2 = 47; el.x2 = el.x1;
+                renderStudio();
+            });
+        } else if (el.type === 'qr') {
+            inspectorBody.innerHTML = `
+                <div class="mb-3">
+                    <label class="form-label small mb-1">QR Link / Text (supports &#123;&#123; vars &#125;&#125;)</label>
+                    <input type="text" id="insp_value" class="form-control" value="">
+                </div>
+                <div class="row g-2">
+                    <div class="col-4">
+                        <label class="form-label small mb-1">X</label>
+                        <input type="number" id="insp_x" class="form-control" value="${el.x || 0}">
+                    </div>
+                    <div class="col-4">
+                        <label class="form-label small mb-1">Y</label>
+                        <input type="number" id="insp_y" class="form-control" value="${el.y || 0}">
+                    </div>
+                    <div class="col-4">
+                        <label class="form-label small mb-1">Size (px)</label>
+                        <input type="number" id="insp_size" class="form-control" min="16" max="48" value="${el.size || 32}">
+                    </div>
+                </div>
+            `;
+            const valInput = document.getElementById('insp_value');
+            valInput.value = el.value || '';
+            valInput.addEventListener('input', () => {
+                el.value = valInput.value;
+                renderLayersList();
+                syncFormFields();
+            });
+            ['insp_x', 'insp_y', 'insp_size'].forEach(id => {
+                document.getElementById(id).addEventListener('input', () => {
+                    el.x = parseInt(document.getElementById('insp_x').value, 10) || 0;
+                    el.y = parseInt(document.getElementById('insp_y').value, 10) || 0;
+                    el.size = Math.max(16, Math.min(48, parseInt(document.getElementById('insp_size').value, 10) || 32));
+                    renderCanvas();
+                    renderLayersList();
+                    syncFormFields();
+                });
+            });
+        }
+
+        // Bind quick colour swatches inside inspector
+        inspectorBody.querySelectorAll('.colour-swatch').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const input = document.getElementById(btn.dataset.target);
+                if (input) {
+                    input.value = btn.dataset.colour;
+                    // Auto-enable fill/outline checkbox if clicking its swatch
+                    if (btn.dataset.target === 'insp_fill') {
+                        const cb = document.getElementById('insp_has_fill');
+                        if (cb) cb.checked = true;
+                    } else if (btn.dataset.target === 'insp_outline') {
+                        const cb = document.getElementById('insp_has_outline');
+                        if (cb) cb.checked = true;
+                    }
+                    input.dispatchEvent(new Event('input'));
+                }
+            });
+        });
+    }
+
+    function renderVarRows() {
+        varRowsContainer.innerHTML = '';
+        varRows.forEach((row, idx) => {
+            const div = document.createElement('div');
+            div.className = 'row g-2 align-items-center';
+            div.innerHTML = `
+                <div class="col-4">
+                    <input type="text" class="form-control form-control-sm code-mono var-name" placeholder="var_name">
+                </div>
+                <div class="col-4">
+                    <input type="text" class="form-control form-control-sm code-mono var-path" placeholder="json.dot.path">
+                </div>
+                <div class="col-3">
+                    <input type="text" class="form-control form-control-sm var-sample" placeholder="Preview val">
+                </div>
+                <div class="col-1 text-end">
+                    <button type="button" class="btn btn-sm btn-outline-danger py-0 px-2">&times;</button>
+                </div>
+            `;
+            const nameIn = div.querySelector('.var-name');
+            const pathIn = div.querySelector('.var-path');
+            const sampleIn = div.querySelector('.var-sample');
+            nameIn.value = row.name;
+            pathIn.value = row.path;
+            sampleIn.value = row.sample;
+
+            nameIn.addEventListener('input', () => { row.name = nameIn.value; renderCanvas(); renderInspector(); syncFormFields(); });
+            pathIn.addEventListener('input', () => { row.path = pathIn.value; syncFormFields(); });
+            sampleIn.addEventListener('input', () => { row.sample = sampleIn.value; renderCanvas(); });
+            div.querySelector('button').addEventListener('click', () => {
+                varRows.splice(idx, 1);
+                renderVarRows();
+                renderStudio();
+            });
+            varRowsContainer.appendChild(div);
+        });
+    }
+
+    function renderStudio() {
+        renderCanvas();
+        renderLayersList();
+        renderInspector();
+        syncFormFields();
+    }
+
+    // Canvas coordinate conversion & hit-testing / dragging
+    function canvasCoordsFromEvent(e) {
+        const rect = canvas.getBoundingClientRect();
+        const x = Math.max(0, Math.min(95, Math.floor(((e.clientX - rect.left) / rect.width) * 96)));
+        const y = Math.max(0, Math.min(47, Math.floor(((e.clientY - rect.top) / rect.height) * 48)));
+        return { x, y };
+    }
+
+    function distToSegment(px, py, x1, y1, x2, y2) {
+        const l2 = (x2 - x1) ** 2 + (y2 - y1) ** 2;
+        if (l2 === 0) return Math.hypot(px - x1, py - y1);
+        let t = ((px - x1) * (x2 - x1) + (py - y1) * (y2 - y1)) / l2;
+        t = Math.max(0, Math.min(1, t));
+        return Math.hypot(px - (x1 + t * (x2 - x1)), py - (y1 + t * (y2 - y1)));
+    }
+
+    function hitTest(px, py) {
+        const vars = getPreviewVariables();
+
+        // Check handles on currently selected element first
+        if (selectedIdx >= 0 && selectedIdx < elements.length) {
+            const sel = elements[selectedIdx];
+            if (sel.type === 'line') {
+                if (Math.hypot(px - (sel.x1 || 0), py - (sel.y1 || 0)) <= 2.5) {
+                    return { idx: selectedIdx, mode: 'line_p1' };
+                }
+                if (Math.hypot(px - (sel.x2 || 0), py - (sel.y2 || 0)) <= 2.5) {
+                    return { idx: selectedIdx, mode: 'line_p2' };
+                }
+            } else if (sel.type === 'rect' || sel.type === 'qr') {
+                const b = getElementBounds(sel, vars);
+                if (Math.abs(px - (b.x + b.w - 1)) <= 2 && Math.abs(py - (b.y + b.h - 1)) <= 2) {
+                    return { idx: selectedIdx, mode: 'resize' };
+                }
+            }
+        }
+
+        // Topmost layer first
+        for (let i = elements.length - 1; i >= 0; i--) {
+            const el = elements[i];
+            if (el.type === 'line') {
+                if (distToSegment(px, py, el.x1 || 0, el.y1 || 0, el.x2 || 0, el.y2 || 0) <= 2.2) {
+                    return { idx: i, mode: 'move' };
+                }
+            } else {
+                const b = getElementBounds(el, vars);
+                if (px >= b.x - 1 && px <= b.x + b.w && py >= b.y - 1 && py <= b.y + b.h) {
+                    return { idx: i, mode: 'move' };
+                }
+            }
+        }
+        return null;
+    }
+
+    canvas.addEventListener('mousedown', e => {
+        const pt = canvasCoordsFromEvent(e);
+        const hit = hitTest(pt.x, pt.y);
+        if (!hit) {
+            selectedIdx = -1;
+            renderStudio();
+            return;
+        }
+        selectedIdx = hit.idx;
+        const el = elements[selectedIdx];
+        dragState = {
+            mode: hit.mode,
+            startX: pt.x,
+            startY: pt.y,
+            orig: JSON.parse(JSON.stringify(el)),
+        };
+        renderStudio();
+    });
+
+    window.addEventListener('mousemove', e => {
+        const rect = canvas.getBoundingClientRect();
+        if (e.clientX >= rect.left && e.clientX <= rect.right && e.clientY >= rect.top && e.clientY <= rect.bottom) {
+            const pt = canvasCoordsFromEvent(e);
+            cursorCoordsEl.textContent = `Cursor: X ${pt.x}, Y ${pt.y}`;
+        }
+
+        if (!dragState || selectedIdx < 0) return;
+        const pt = canvasCoordsFromEvent(e);
+        const dx = pt.x - dragState.startX;
+        const dy = pt.y - dragState.startY;
+        const el = elements[selectedIdx];
+        const orig = dragState.orig;
+
+        if (dragState.mode === 'move') {
+            if (el.type === 'line') {
+                el.x1 = (orig.x1 || 0) + dx;
+                el.y1 = (orig.y1 || 0) + dy;
+                el.x2 = (orig.x2 || 0) + dx;
+                el.y2 = (orig.y2 || 0) + dy;
+            } else {
+                el.x = (orig.x || 0) + dx;
+                el.y = (orig.y || 0) + dy;
+            }
+        } else if (dragState.mode === 'line_p1') {
+            el.x1 = pt.x;
+            el.y1 = pt.y;
+        } else if (dragState.mode === 'line_p2') {
+            el.x2 = pt.x;
+            el.y2 = pt.y;
+        } else if (dragState.mode === 'resize') {
+            if (el.type === 'rect') {
+                el.w = Math.max(1, (orig.w || 1) + dx);
+                el.h = Math.max(1, (orig.h || 1) + dy);
+            } else if (el.type === 'qr') {
+                el.size = Math.max(16, Math.min(48, (orig.size || 32) + Math.max(dx, dy)));
+            }
+        }
+
+        renderCanvas();
+        renderLayersList();
+        renderInspector();
+        syncFormFields();
+    });
+
+    window.addEventListener('mouseup', () => {
+        dragState = null;
+    });
+
+    // Keyboard nudging & deletion when not typing inside an input/textarea
+    window.addEventListener('keydown', e => {
+        const tag = (document.activeElement && document.activeElement.tagName) || '';
+        if (['INPUT', 'TEXTAREA', 'SELECT'].includes(tag)) return;
+        if (selectedIdx < 0 || selectedIdx >= elements.length) return;
+
+        const el = elements[selectedIdx];
+        const step = e.shiftKey ? 5 : 1;
+
+        if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) {
+            e.preventDefault();
+            const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
+            const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
+            if (el.type === 'line') {
+                el.x1 = (el.x1 || 0) + dx; el.x2 = (el.x2 || 0) + dx;
+                el.y1 = (el.y1 || 0) + dy; el.y2 = (el.y2 || 0) + dy;
+            } else {
+                el.x = (el.x || 0) + dx;
+                el.y = (el.y || 0) + dy;
+            }
+            renderStudio();
+        } else if (e.key === 'Delete' || e.key === 'Backspace') {
+            e.preventDefault();
+            elements.splice(selectedIdx, 1);
+            selectedIdx = Math.min(selectedIdx, elements.length - 1);
+            renderStudio();
+        }
+    });
+
+    // Toolbar buttons
+    document.getElementById('addTextBtn').addEventListener('click', () => {
+        elements.push({ type: 'text', x: 4, y: 18, font: '5x8', colour: '#ffffff', align: 'left', value: 'New Text' });
+        selectedIdx = elements.length - 1;
+        renderStudio();
+    });
+    document.getElementById('addRectBtn').addEventListener('click', () => {
+        elements.push({ type: 'rect', x: 4, y: 4, w: 40, h: 14, fill: '#1f2937', outline: '#f67319' });
+        selectedIdx = elements.length - 1;
+        renderStudio();
+    });
+    document.getElementById('addLineBtn').addEventListener('click', () => {
+        elements.push({ type: 'line', x1: 0, y1: 24, x2: 95, y2: 24, colour: '#f67319', width: 1 });
+        selectedIdx = elements.length - 1;
+        renderStudio();
+    });
+    document.getElementById('addQrBtn').addEventListener('click', () => {
+        elements.push({ type: 'qr', x: 2, y: 8, size: 32, value: 'https://dash.rubenp.com' });
+        selectedIdx = elements.length - 1;
+        renderStudio();
+    });
+
+    document.getElementById('dupSelectedBtn').addEventListener('click', () => {
+        if (selectedIdx < 0) return;
+        const copy = JSON.parse(JSON.stringify(elements[selectedIdx]));
+        if (copy.type === 'line') {
+            copy.y1 = (copy.y1 || 0) + 4; copy.y2 = (copy.y2 || 0) + 4;
+        } else {
+            copy.x = (copy.x || 0) + 3; copy.y = (copy.y || 0) + 3;
+        }
+        elements.push(copy);
+        selectedIdx = elements.length - 1;
+        renderStudio();
+    });
+
+    document.getElementById('delSelectedBtn').addEventListener('click', () => {
+        if (selectedIdx < 0) return;
+        elements.splice(selectedIdx, 1);
+        selectedIdx = Math.min(selectedIdx, elements.length - 1);
+        renderStudio();
+    });
+
     document.querySelectorAll('.preset-btn').forEach(btn => {
         btn.addEventListener('click', () => {
-            const preset = PRESETS[btn.dataset.preset];
-            if (preset) {
-                layoutEl.value = JSON.stringify(preset, null, 2);
-                renderPreview();
+            const p = PRESETS[btn.dataset.preset];
+            if (p) {
+                elements = JSON.parse(JSON.stringify(p));
+                selectedIdx = elements.length > 0 ? 0 : -1;
+                renderStudio();
             }
         });
     });
 
-    layoutEl.addEventListener('input', renderPreview);
-    sampleEl.addEventListener('input', renderPreview);
-    renderPreview();
+    showGuidesToggle.addEventListener('change', renderCanvas);
+
+    // Variables & live API test
+    document.getElementById('addVarRowBtn').addEventListener('click', () => {
+        varRows.push({ name: '', path: '', sample: '' });
+        renderVarRows();
+    });
+    dsUrlEl.addEventListener('input', syncFormFields);
+    dsTtlEl.addEventListener('input', syncFormFields);
+
+    document.getElementById('testFetchBtn').addEventListener('click', async () => {
+        const url = dsUrlEl.value.trim();
+        if (!url) {
+            fetchFeedback.textContent = 'Enter a JSON API URL first.';
+            fetchFeedback.className = 'small mb-2 text-danger';
+            return;
+        }
+        const fields = {};
+        for (const r of varRows) {
+            if (r.name.trim() && r.path.trim()) fields[r.name.trim()] = r.path.trim();
+        }
+        fetchFeedback.textContent = 'Testing live API...';
+        fetchFeedback.className = 'small mb-2 text-muted';
+        try {
+            const resp = await fetch('/admin/pages/test-fetch', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ url, fields }),
+            });
+            const data = await resp.json().catch(() => ({}));
+            if (resp.ok && data.extracted) {
+                for (const r of varRows) {
+                    const k = r.name.trim();
+                    if (k && Object.prototype.hasOwnProperty.call(data.extracted, k)) {
+                        r.sample = data.extracted[k];
+                    }
+                }
+                renderVarRows();
+                renderCanvas();
+                fetchFeedback.textContent = 'Fetched live values and updated preview!';
+                fetchFeedback.className = 'small mb-2 text-success';
+            } else {
+                fetchFeedback.textContent = data.error || 'Failed to fetch API.';
+                fetchFeedback.className = 'small mb-2 text-danger';
+            }
+        } catch (_) {
+            fetchFeedback.textContent = 'Network error testing API.';
+            fetchFeedback.className = 'small mb-2 text-danger';
+        }
+    });
+
+    document.getElementById('applyRawJsonBtn').addEventListener('click', () => {
+        try {
+            const parsed = JSON.parse(layoutJsonInput.value || '[]');
+            if (!Array.isArray(parsed)) throw new Error('Must be a JSON array');
+            elements = parsed;
+            selectedIdx = elements.length > 0 ? 0 : -1;
+            renderStudio();
+        } catch (err) {
+            alert(`Invalid JSON: ${err.message}`);
+        }
+    });
+
+    document.getElementById('pageStudioForm').addEventListener('submit', () => {
+        syncFormFields();
+    });
+
+    renderVarRows();
+    renderStudio();
+{% endraw %}
 </script>
 {% endblock %}

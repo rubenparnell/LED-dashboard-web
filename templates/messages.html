@@ -397,10 +397,11 @@
             const glyph = glyphs[ch] || glyphs['?'];
             if (glyph) {
                 const rows = glyph.r;
+                const gw = glyph.gw || 4;
                 for (let row = 0; row < rows.length; row++) {
                     const bits = rows[row];
-                    for (let col = 0; col < 4; col++) {
-                        if ((bits >> (3 - col)) & 1) {
+                    for (let col = 0; col < gw; col++) {
+                        if ((bits >> (gw - 1 - col)) & 1) {
                             ctx.fillRect(curX + col, y + row, 1, 1);
                         }
                     }
