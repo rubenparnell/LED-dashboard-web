@@ -10,8 +10,9 @@ preview PNG stored directly in `shared_state` for instant web Live Preview.
 import base64
 import os
 import re
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
+from zoneinfo import ZoneInfo
 import qrcode
 from PIL import Image, ImageDraw, ImageFont
 
@@ -128,6 +129,26 @@ def _draw_metro_platform(draw: ImageDraw.ImageDraw, width: int, ox: int, oy: int
         y += 8
 
 
+def _now_for_board(lat: float = 0.0, lon: float = 0.0, weather_data: dict | None = None) -> datetime:
+    """Resolve current local datetime in the board location's timezone (never naive VPS UTC)."""
+    if isinstance(weather_data, dict):
+        tz_name = weather_data.get("timezone")
+        if tz_name:
+            try:
+                return datetime.now(ZoneInfo(str(tz_name)))
+            except Exception:
+                pass
+        offset = weather_data.get("utc_offset_seconds")
+        if isinstance(offset, (int, float)):
+            return datetime.now(timezone(timedelta(seconds=offset)))
+
+    fallback_tz = weather_service.get_timezone_name(lat, lon)
+    try:
+        return datetime.now(ZoneInfo(fallback_tz))
+    except Exception:
+        return datetime.now(ZoneInfo("Europe/London"))
+
+
 def _render_weather_columns(width: int, height: int, settings: dict) -> Image.Image:
     fonts = get_fonts()
     small = fonts["4x6"]
@@ -153,7 +174,7 @@ def _render_weather_columns(width: int, height: int, settings: dict) -> Image.Im
     codes = hourly.get("weathercode", [])
     uvs = hourly.get("uv_index", [])
     is_days = hourly.get("is_day", [])
-    today = datetime.now().date()
+    today = _now_for_board(lat, lon, data).date()
 
     time_data = {}
     for i, t in enumerate(hours):
@@ -212,7 +233,7 @@ def _render_weather_graph(width: int, height: int, settings: dict) -> Image.Imag
     probs = hourly.get("precipitation_probability", [])
     uvs = hourly.get("uv_index", [])
 
-    now = datetime.now()
+    now = _now_for_board(lat, lon, data)
     today = now.date()
     times, t_temps, t_probs, t_uvs = [], [], [], []
     for i, t in enumerate(hours):
@@ -228,16 +249,17 @@ def _render_weather_graph(width: int, height: int, settings: dict) -> Image.Imag
 
     side_w = 18
     graph_w = width - side_w
+    max_y = height - 1
     img = Image.new("RGB", (width, height), (0, 0, 0))
     draw = ImageDraw.Draw(img)
 
     min_t, max_t = min(t_temps), max(t_temps)
     t_range = (max_t - min_t) or 1
 
-    scale_x = lambda h: int(h / 24 * graph_w)
-    scale_yt = lambda v: int(height - ((v - min_t) / t_range * height))
-    scale_yp = lambda v: int(height - (v / 100 * height))
-    scale_yu = lambda v: int(height - (v / 11 * height))
+    scale_x = lambda h: max(0, min(graph_w - 1, int(h / 24 * graph_w)))
+    scale_yt = lambda v: max(0, min(max_y, int(max_y - ((v - min_t) / t_range * max_y))))
+    scale_yp = lambda v: max(0, min(max_y, int(max_y - (v / 100 * max_y))))
+    scale_yu = lambda v: max(0, min(max_y, int(max_y - (v / 11 * max_y))))
 
     for i in range(1, len(times)):
         x1, x2 = scale_x(times[i - 1].hour), scale_x(times[i].hour)
@@ -476,7 +498,9 @@ def compile_board_scene(
         blank = Image.new("RGB", (96, 48), (0, 0, 0))
         return {"mode": slug, "kind": "off", "brightness": 0}, _png_bytes(blank)
 
-    now = datetime.now()
+    lat_f = float(settings.get("lat", 0.0) or 0.0)
+    lon_f = float(settings.get("lon", 0.0) or 0.0)
+    now = _now_for_board(lat_f, lon_f)
     link_url = f"{dashboard_url.rstrip('/')}/addBoard/{board_id}"
     short_url = link_url.replace("https://", "").replace("http://", "")
     chunks = [short_url[i : i + 15] for i in range(0, len(short_url), 15)]

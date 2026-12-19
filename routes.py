@@ -1167,18 +1167,40 @@ def api_board_command(board_id):
         return jsonify({"error": "Invalid action"}), 400
 
     payload = {"action": action}
+    target_mode = None
     if action == "set_mode":
         mode = str(data.get("mode", "")).strip()
         if not mode:
             return jsonify({"error": "Missing mode"}), 400
         payload["mode"] = mode
+        target_mode = mode
+    else:
+        catalog = _get_custom_pages_manifest_dicts(enabled_only=True)
+        raw_settings = device.settings or {}
+        enabled = sanitize_pages(raw_settings.get("pages"), device.size, catalog)
+        cur = shared_state.get_mode(board_id)
+        if enabled:
+            if cur in enabled:
+                idx = enabled.index(cur)
+                step = 1 if action == "next" else -1
+                target_mode = enabled[(idx + step) % len(enabled)]
+            else:
+                target_mode = enabled[0]
 
+    mqtt_ok = True
     try:
         _mqtt_publish(f"boards/{board_id}/command", json.dumps(payload))
-        return jsonify({"ok": True, "sent": payload}), 200
     except Exception as exc:
-        print(f"Failed to send board command: {exc}")
+        print(f"Failed to send board command over MQTT: {exc}")
+        mqtt_ok = False
+
+    if target_mode:
+        shared_state.set_mode(board_id, target_mode)
+        push_scene_async(board_id, target_mode)
+
+    if not mqtt_ok and not target_mode:
         return jsonify({"error": "Failed to publish command over MQTT"}), 502
+    return jsonify({"ok": True, "sent": payload, "mode": target_mode, "mqtt_ok": mqtt_ok}), 200
 
 
 @main.route("/api/register-device", methods=["POST"])

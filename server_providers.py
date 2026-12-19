@@ -12,6 +12,7 @@ import threading
 import time
 from datetime import datetime
 from io import BytesIO
+from zoneinfo import ZoneInfo
 import requests
 from bs4 import BeautifulSoup
 from PIL import Image
@@ -118,10 +119,17 @@ class CentralWeatherService:
         self._cache_ttl = cache_ttl
         self._timeout = timeout
         self._lock = threading.Lock()
-        self._forecast_cache: dict[tuple[float, float, object], tuple[float, dict]] = {}
+        self._forecast_cache: dict[tuple[float, float], tuple[float, dict]] = {}
+        self._tz_cache: dict[tuple[float, float], str] = {}
         self._icon_cache: dict[tuple[str, str, tuple[int, int]], Image.Image] = {}
         with open(WEATHER_ICONS_FILE, "r", encoding="utf-8") as f:
             self._icons_map = json.load(f)
+
+    def get_timezone_name(self, lat: float, lon: float) -> str:
+        key = (round(float(lat), 3), round(float(lon), 3))
+        with self._lock:
+            tz = self._tz_cache.get(key)
+        return tz or os.getenv("DEFAULT_TIMEZONE", "Europe/London")
 
     def get_icon(self, code, is_daytime: bool, icon_size: tuple[int, int]):
         tod = "day" if is_daytime else "night"
@@ -145,22 +153,22 @@ class CentralWeatherService:
             return None
 
     def get_forecast(self, lat: float, lon: float):
-        today = datetime.now().date()
         # Round to ~110m so nearby boards share 1 cached forecast
-        key = (round(float(lat), 3), round(float(lon), 3), today)
+        key = (round(float(lat), 3), round(float(lon), 3))
         now = time.time()
         with self._lock:
             cached = self._forecast_cache.get(key)
             if cached and (now - cached[0]) < self._cache_ttl:
                 return cached[1]
 
-        start = today.strftime("%Y-%m-%dT00:00")
-        end = today.strftime("%Y-%m-%dT23:00")
+        # Request past_days=1 & forecast_days=2 with timezone=auto so all 24 hours
+        # of the board location's own local calendar day are always present regardless
+        # of the VPS server's system timezone.
         url = (
             "https://api.open-meteo.com/v1/forecast?"
             f"latitude={key[0]}&longitude={key[1]}"
             "&hourly=temperature_2m,precipitation_probability,weathercode,uv_index,is_day"
-            f"&start={start}&end={end}"
+            "&past_days=1&forecast_days=2"
             "&timezone=auto"
         )
         try:
@@ -169,6 +177,8 @@ class CentralWeatherService:
             data = res.json()
             with self._lock:
                 self._forecast_cache[key] = (now, data)
+                if isinstance(data, dict) and data.get("timezone"):
+                    self._tz_cache[key] = str(data["timezone"])
             return data
         except Exception as exc:
             print(f"[Weather] Forecast failed ({key[0]}, {key[1]}): {exc}")
@@ -201,7 +211,7 @@ class CentralFilmsService:
         self._last_attempt = 0.0
 
     def get_films(self) -> dict[str, list[str]]:
-        today = datetime.now().date()
+        today = datetime.now(ZoneInfo("Europe/London")).date()
         now = time.time()
         with self._lock:
             if self._cache_date == today and self._cache_data is not None:
