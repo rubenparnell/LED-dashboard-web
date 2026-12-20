@@ -154,6 +154,22 @@
                     <ul class="list-group list-group-flush" id="layersList"></ul>
                 </div>
 
+                <!-- User-Configurable Page Variables Builder -->
+                <div class="card shadow-sm mb-3">
+                    <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
+                        <strong>Page Variables (Editable on Board)</strong>
+                        <button type="button" class="btn btn-sm btn-outline-primary" id="addUserVarBtn">+ Add Variable</button>
+                    </div>
+                    <div class="card-body">
+                        <p class="small text-muted mb-2">
+                            Choose variables that users can edit when this page is active on their board. Values are stored separately per page so multiple pages never overwrite each other.
+                            <strong>Date &amp; Time</strong> variables also generate <code>_days</code>, <code>_hours</code>, <code>_mins</code>, <code>_secs</code>, <code>_date</code>, <code>_time</code> tokens.
+                        </p>
+                        <div id="userVarError" class="small text-danger mb-2 d-none"></div>
+                        <div id="userVarRowsContainer" class="d-flex flex-column gap-2"></div>
+                    </div>
+                </div>
+
                 <!-- Data Source & Variables Builder -->
                 <div class="card shadow-sm">
                     <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
@@ -392,6 +408,8 @@
     const dsHeaderNameEl = document.getElementById('dsHeaderName');
     const dsHeaderValueEl = document.getElementById('dsHeaderValue');
     const varRowsContainer = document.getElementById('varRowsContainer');
+    const userVarRowsContainer = document.getElementById('userVarRowsContainer');
+    const userVarErrorEl = document.getElementById('userVarError');
     const fetchFeedback = document.getElementById('fetchFeedback');
     const labelInput = document.getElementById('label');
     const slugInput = document.getElementById('slug');
@@ -420,9 +438,10 @@
     let elements = Array.isArray(INITIAL_LAYOUT) ? JSON.parse(JSON.stringify(INITIAL_LAYOUT)) : [];
     let selectedIdx = elements.length > 0 ? 0 : -1;
     let varRows = []; // [{ name, path, sample }]
+    let userVars = []; // [{ key, label, type, default }]
     let dragState = null;
 
-    // Initialize Data Source & sample variable rows
+    // Initialize Data Source, Page Variables & sample API rows
     if (INITIAL_DATA_SOURCE && typeof INITIAL_DATA_SOURCE === 'object') {
         dsUrlEl.value = INITIAL_DATA_SOURCE.url || '';
         dsTtlEl.value = INITIAL_DATA_SOURCE.ttl || 300;
@@ -437,10 +456,49 @@
         for (const [k, v] of Object.entries(fields)) {
             varRows.push({ name: k, path: String(v), sample: 'Sample' });
         }
+        if (Array.isArray(INITIAL_DATA_SOURCE.user_vars)) {
+            for (const uv of INITIAL_DATA_SOURCE.user_vars) {
+                if (uv && typeof uv === 'object' && uv.key) {
+                    userVars.push({
+                        key: String(uv.key),
+                        label: String(uv.label || uv.key),
+                        type: String(uv.type || 'text'),
+                        default: String(uv.default ?? ''),
+                    });
+                }
+            }
+        }
+    }
+
+    function sanitizeVarKey(raw) {
+        return String(raw || '').toLowerCase().replace(/[^a-z0-9_]/g, '').slice(0, 32);
+    }
+
+    function getDuplicateUserVarKeys() {
+        const counts = {};
+        for (const uv of userVars) {
+            const k = sanitizeVarKey(uv.key);
+            if (k) counts[k] = (counts[k] || 0) + 1;
+        }
+        return new Set(Object.keys(counts).filter(k => counts[k] > 1));
     }
 
     function getPreviewVariables() {
         const vars = { ...BUILTIN_VARS };
+        for (const uv of userVars) {
+            const k = sanitizeVarKey(uv.key);
+            if (!k) continue;
+            vars[k] = uv.default || uv.label || k;
+            if (uv.type === 'datetime') {
+                vars[`${k}_days`] = '5';
+                vars[`${k}_hours`] = '09';
+                vars[`${k}_mins`] = '30';
+                vars[`${k}_secs`] = '12';
+                vars[`${k}_date`] = '25 Dec';
+                vars[`${k}_time`] = '00:00';
+                vars[`${k}_year`] = '2026';
+            }
+        }
         for (const row of varRows) {
             if (row.name.trim()) {
                 vars[row.name.trim()] = row.sample;
@@ -613,6 +671,7 @@
     function syncFormFields() {
         layoutJsonInput.value = JSON.stringify(elements, null, 2);
 
+        const dsObj = {};
         const url = dsUrlEl.value.trim();
         const fields = {};
         for (const r of varRows) {
@@ -621,20 +680,32 @@
             }
         }
         if (url) {
-            const dsObj = {
-                url,
-                ttl: Math.max(10, parseInt(dsTtlEl.value, 10) || 300),
-                fields,
-            };
+            dsObj.url = url;
+            dsObj.ttl = Math.max(10, parseInt(dsTtlEl.value, 10) || 300);
+            dsObj.fields = fields;
             const hName = dsHeaderNameEl.value.trim();
             const hVal = dsHeaderValueEl.value.trim();
             if (hName && hVal) {
                 dsObj.headers = { [hName]: hVal };
             }
-            dataSourceJsonInput.value = JSON.stringify(dsObj);
-        } else {
-            dataSourceJsonInput.value = '';
         }
+
+        const cleanedUserVars = [];
+        for (const uv of userVars) {
+            const k = sanitizeVarKey(uv.key);
+            if (!k) continue;
+            cleanedUserVars.push({
+                key: k,
+                label: (uv.label || '').trim() || k,
+                type: uv.type || 'text',
+                default: String(uv.default ?? ''),
+            });
+        }
+        if (cleanedUserVars.length > 0) {
+            dsObj.user_vars = cleanedUserVars;
+        }
+
+        dataSourceJsonInput.value = Object.keys(dsObj).length > 0 ? JSON.stringify(dsObj) : '';
     }
 
     function renderCanvas() {
@@ -830,6 +901,20 @@
 
         if (el.type === 'text') {
             const pill = v => `<button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2 insert-var-btn" data-var="${v}">+ ${v}</button>`;
+            const userVarTokens = [];
+            for (const uv of userVars) {
+                const k = sanitizeVarKey(uv.key);
+                if (!k) continue;
+                if (uv.type === 'datetime') {
+                    userVarTokens.push(`${k}_days`, `${k}_hours`, `${k}_mins`, `${k}_secs`, `${k}_date`, `${k}_time`, `${k}_year`);
+                } else {
+                    userVarTokens.push(k);
+                }
+            }
+            const uniqueUserVarTokens = [...new Set(userVarTokens)];
+            const userVarSection = uniqueUserVarTokens.length > 0
+                ? `<div class="small text-muted mt-2 mb-1">Page Variables:</div><div class="d-flex flex-wrap gap-1">${uniqueUserVarTokens.map(pill).join('')}</div>`
+                : '';
             const timePills = ['hour', 'minute', 'second', 'time', 'time_hms', 'day_name', 'day', 'month', 'year', 'date'].map(pill).join('');
             const cdPills = ['countdown_title', 'countdown_days', 'countdown_hours', 'countdown_mins', 'countdown_secs', 'countdown_date', 'countdown_time', 'countdown_year'].map(pill).join('');
             const apiVars = [...new Set(varRows.map(r => r.name.trim()).filter(Boolean))];
@@ -841,9 +926,10 @@
                 <div class="mb-3">
                     <label class="form-label small mb-1">Text / Template</label>
                     <input type="text" id="insp_value" class="form-control" value="">
+                    ${userVarSection}
                     <div class="small text-muted mt-2 mb-1">Clock &amp; Date:</div>
                     <div class="d-flex flex-wrap gap-1">${timePills}</div>
-                    <div class="small text-muted mt-2 mb-1">Countdown:</div>
+                    <div class="small text-muted mt-2 mb-1">Countdown (per-page):</div>
                     <div class="d-flex flex-wrap gap-1">${cdPills}</div>
                     ${apiSection}
                 </div>
@@ -1150,6 +1236,102 @@
         });
     }
 
+    function renderUserVarRows() {
+        userVarRowsContainer.innerHTML = '';
+        const dupes = getDuplicateUserVarKeys();
+        if (dupes.size > 0) {
+            userVarErrorEl.textContent = `Duplicate variable key(s): ${[...dupes].join(', ')}. Each variable on this page must have a unique key.`;
+            userVarErrorEl.classList.remove('d-none');
+        } else {
+            userVarErrorEl.textContent = '';
+            userVarErrorEl.classList.add('d-none');
+        }
+
+        if (userVars.length === 0) {
+            const empty = document.createElement('div');
+            empty.className = 'small text-muted';
+            empty.textContent = 'No custom page variables yet. Click "+ Add Variable" to let users edit fields on this page.';
+            userVarRowsContainer.appendChild(empty);
+            return;
+        }
+
+        userVars.forEach((uv, idx) => {
+            const div = document.createElement('div');
+            div.className = 'row g-2 align-items-center';
+            const cleanKey = sanitizeVarKey(uv.key);
+            const isDupe = cleanKey && dupes.has(cleanKey);
+            const defInputType = uv.type === 'datetime' ? 'datetime-local' : (uv.type === 'date' ? 'date' : (uv.type === 'number' ? 'number' : 'text'));
+            div.innerHTML = `
+                <div class="col-3">
+                    <input type="text" class="form-control form-control-sm code-mono uv-key ${isDupe ? 'is-invalid' : ''}" placeholder="var_key">
+                </div>
+                <div class="col-3">
+                    <input type="text" class="form-control form-control-sm uv-label" placeholder="Label">
+                </div>
+                <div class="col-2">
+                    <select class="form-select form-select-sm uv-type">
+                        <option value="text">Text</option>
+                        <option value="number">Number</option>
+                        <option value="datetime">Date/Time</option>
+                        <option value="date">Date</option>
+                    </select>
+                </div>
+                <div class="col-3">
+                    <input type="${defInputType}" class="form-control form-control-sm uv-default" placeholder="Default">
+                </div>
+                <div class="col-1 text-end">
+                    <button type="button" class="btn btn-sm btn-outline-danger py-0 px-2" title="Remove">&times;</button>
+                </div>
+            `;
+            const keyIn = div.querySelector('.uv-key');
+            const labelIn = div.querySelector('.uv-label');
+            const typeSel = div.querySelector('.uv-type');
+            const defIn = div.querySelector('.uv-default');
+
+            keyIn.value = uv.key;
+            labelIn.value = uv.label;
+            typeSel.value = uv.type || 'text';
+            defIn.value = uv.default || '';
+
+            keyIn.addEventListener('input', () => {
+                uv.key = sanitizeVarKey(keyIn.value);
+                if (keyIn.value !== uv.key) keyIn.value = uv.key;
+                const d = getDuplicateUserVarKeys();
+                userVarErrorEl.classList.toggle('d-none', d.size === 0);
+                if (d.size > 0) {
+                    userVarErrorEl.textContent = `Duplicate variable key(s): ${[...d].join(', ')}. Each variable on this page must have a unique key.`;
+                }
+                userVarRowsContainer.querySelectorAll('.uv-key').forEach((el, i) => {
+                    const k = sanitizeVarKey(userVars[i]?.key);
+                    el.classList.toggle('is-invalid', Boolean(k && d.has(k)));
+                });
+                renderCanvas();
+                renderInspector();
+                syncFormFields();
+            });
+            labelIn.addEventListener('input', () => {
+                uv.label = labelIn.value;
+                syncFormFields();
+            });
+            typeSel.addEventListener('change', () => {
+                uv.type = typeSel.value;
+                renderUserVarRows();
+                renderStudio();
+            });
+            defIn.addEventListener('input', () => {
+                uv.default = defIn.value;
+                renderCanvas();
+                syncFormFields();
+            });
+            div.querySelector('button').addEventListener('click', () => {
+                userVars.splice(idx, 1);
+                renderUserVarRows();
+                renderStudio();
+            });
+            userVarRowsContainer.appendChild(div);
+        });
+    }
+
     function renderVarRows() {
         varRowsContainer.innerHTML = '';
         if (varRows.length === 0) {
@@ -1428,6 +1610,20 @@
     showGuidesToggle.addEventListener('change', renderCanvas);
 
     // Variables & live API test
+    document.getElementById('addUserVarBtn').addEventListener('click', () => {
+        // Generate a unique default variable key for this page
+        const existing = new Set(userVars.map(u => sanitizeVarKey(u.key)));
+        let n = userVars.length + 1;
+        let candidate = `var_${n}`;
+        while (existing.has(candidate)) {
+            n += 1;
+            candidate = `var_${n}`;
+        }
+        userVars.push({ key: candidate, label: `Variable ${n}`, type: 'text', default: '' });
+        renderUserVarRows();
+        renderStudio();
+    });
+
     document.getElementById('addVarRowBtn').addEventListener('click', () => {
         varRows.push({ name: '', path: '', sample: '' });
         renderVarRows();
@@ -1494,10 +1690,17 @@
         }
     });
 
-    document.getElementById('pageStudioForm').addEventListener('submit', () => {
+    document.getElementById('pageStudioForm').addEventListener('submit', e => {
+        const dupes = getDuplicateUserVarKeys();
+        if (dupes.size > 0) {
+            e.preventDefault();
+            alert(`Each Page Variable must have a unique key. Duplicate(s): ${[...dupes].join(', ')}`);
+            return;
+        }
         syncFormFields();
     });
 
+    renderUserVarRows();
     renderVarRows();
     renderStudio();
 {% endraw %}

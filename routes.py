@@ -368,6 +368,8 @@ def board_detail(board_id):
             edit_url = url_for("main.user_edit_page", page_id=p["id_db"], board_id=board_id)
         else:
             edit_url = url_for("main.board_customize_page", board_id=board_id, slug=slug)
+        ds_src = (ov.get("data_source") if ov and "data_source" in ov else p.get("data_source")) or {}
+        user_vars_schema = ds_src.get("user_vars") if isinstance(ds_src, dict) and isinstance(ds_src.get("user_vars"), list) else []
         page_capabilities[slug] = {
             "label": (ov.get("label") if ov and ov.get("label") else p.get("label", slug)),
             "id_db": p.get("id_db"),
@@ -379,6 +381,7 @@ def board_detail(board_id):
             "has_weather_hours": ("weather_columns" in widgets) or slug == "weather",
             "has_messages": ("messages_board" in widgets) or slug == "messages",
             "has_countdown": uses_countdown,
+            "user_vars": user_vars_schema,
             "screen_off": bool((ov.get("screen_off") if ov and "screen_off" in ov else p.get("screen_off", False))) or slug == "off",
         }
 
@@ -394,6 +397,19 @@ def board_detail(board_id):
     cur_year = _dt.now().year
     default_cd_target = f"{cur_year}-12-25T00:00"
 
+    raw_page_vars = (device.settings or {}).get("page_vars") if isinstance(device.settings, dict) else {}
+    page_vars_by_slug = {
+        str(k): dict(v)
+        for k, v in (raw_page_vars.items() if isinstance(raw_page_vars, dict) else [])
+        if isinstance(v, dict)
+    }
+    # Ensure built-in 'countdown' inherits legacy board-level countdown_title/target if not yet migrated
+    if "countdown" not in page_vars_by_slug:
+        page_vars_by_slug["countdown"] = {
+            "countdown_title": raw_settings.get("countdown_title") or "Christmas",
+            "countdown_target": raw_settings.get("countdown_target") or default_cd_target,
+        }
+
     view_settings = {
         "board_name": device.name or "",
         "station": raw_settings.get("station", "TYN"),
@@ -408,12 +424,14 @@ def board_detail(board_id):
         "flip_180": bool(raw_settings.get("flip_180", False)),
         "countdown_title": raw_settings.get("countdown_title") or "Christmas",
         "countdown_target": raw_settings.get("countdown_target") or default_cd_target,
+        "default_countdown_target": default_cd_target,
     }
 
     return render_template(
         "board_detail.html",
         device=device,
         settings=view_settings,
+        page_vars_by_slug=page_vars_by_slug,
         ordered_pages=ordered_pages,
         enabled_pages=enabled_pages,
         page_capabilities=page_capabilities,
@@ -435,7 +453,7 @@ def api_update_board_settings(board_id):
     data = request.get_json(silent=True) or {}
     current_settings = dict(load_settings(board_id) or {})
     if device.settings:
-        for meta_key in ("message_order", "message_colours", "page_overrides"):
+        for meta_key in ("message_order", "message_colours", "page_overrides", "page_vars"):
             if meta_key in device.settings:
                 current_settings[meta_key] = device.settings[meta_key]
 
@@ -478,13 +496,34 @@ def api_update_board_settings(board_id):
     if "flip_180" in data and data["flip_180"] is not None:
         current_settings["flip_180"] = bool(data["flip_180"])
 
-    if "countdown_title" in data:
-        current_settings["countdown_title"] = str(data.get("countdown_title") or "Countdown").strip()[:24] or "Countdown"
+    target_page_slug = str(data.get("page_slug") or "").strip()[:64] or None
+    if "countdown_title" in data or "countdown_target" in data:
+        cd_slug = target_page_slug or "countdown"
+        all_pvars = dict(current_settings.get("page_vars") or {}) if isinstance(current_settings.get("page_vars"), dict) else {}
+        pvars = dict(all_pvars.get(cd_slug) or {}) if isinstance(all_pvars.get(cd_slug), dict) else {}
+        if "countdown_title" in data:
+            cd_title = str(data.get("countdown_title") or "Countdown").strip()[:24] or "Countdown"
+            pvars["countdown_title"] = cd_title
+            if cd_slug == "countdown":
+                current_settings["countdown_title"] = cd_title
+        if "countdown_target" in data:
+            cd_target = str(data.get("countdown_target") or "").strip()[:32]
+            if cd_target:
+                pvars["countdown_target"] = cd_target
+                if cd_slug == "countdown":
+                    current_settings["countdown_target"] = cd_target
+        all_pvars[cd_slug] = pvars
+        current_settings["page_vars"] = all_pvars
 
-    if "countdown_target" in data:
-        cd_target = str(data.get("countdown_target") or "").strip()
-        if cd_target:
-            current_settings["countdown_target"] = cd_target[:32]
+    if "page_vars" in data and isinstance(data.get("page_vars"), dict) and target_page_slug:
+        all_pvars = dict(current_settings.get("page_vars") or {}) if isinstance(current_settings.get("page_vars"), dict) else {}
+        pvars = dict(all_pvars.get(target_page_slug) or {}) if isinstance(all_pvars.get(target_page_slug), dict) else {}
+        for k, v in data["page_vars"].items():
+            clean_k = re.sub(r"[^a-z0-9_]", "", str(k).strip().lower())[:32]
+            if clean_k:
+                pvars[clean_k] = str(v if v is not None else "").strip()[:120]
+        all_pvars[target_page_slug] = pvars
+        current_settings["page_vars"] = all_pvars
 
     catalog = _get_visible_pages_for_user(current_user)
     if "pages" in data:
@@ -499,7 +538,7 @@ def api_update_board_settings(board_id):
     # Broadcast updated settings & re-render current board scene immediately
     mqtt_settings = {
         k: v for k, v in current_settings.items()
-        if k not in ("message_order", "message_colours", "page_overrides")
+        if k not in ("message_order", "message_colours", "page_overrides", "page_vars")
     }
     try:
         _mqtt_publish(f"boards/{board_id}/settings", json.dumps(mqtt_settings))
@@ -930,6 +969,86 @@ def admin_restore_default_pages():
     return redirect(url_for('main.admin_pages'))
 
 
+RESERVED_VAR_KEYS = {
+    "time", "time_hms", "hour", "minute", "second",
+    "date", "day_name", "day", "month", "year",
+    "board_id", "lat", "lon", "station1", "station2",
+    "link_url", "link_line_1", "link_line_2", "link_line_3", "link_line_4",
+}
+
+
+def _validate_and_clean_data_source(raw_ds: str):
+    if not raw_ds:
+        return None, None
+    try:
+        parsed = json.loads(raw_ds)
+    except Exception as exc:
+        return None, f'Invalid Data Source JSON: {exc}'
+    if not isinstance(parsed, dict):
+        return None, 'Data Source JSON must be an object (or left blank).'
+
+    cleaned = {}
+    url = str(parsed.get("url") or "").strip()
+    if url:
+        url_err = validate_public_http_url(url)
+        if url_err:
+            return None, url_err
+        cleaned["url"] = url
+        try:
+            cleaned["ttl"] = max(10, int(parsed.get("ttl", 300)))
+        except (TypeError, ValueError):
+            cleaned["ttl"] = 300
+        if isinstance(parsed.get("fields"), dict):
+            cleaned["fields"] = {
+                str(k).strip(): str(v).strip()
+                for k, v in parsed["fields"].items()
+                if str(k).strip() and str(v).strip()
+            }
+        if isinstance(parsed.get("headers"), dict):
+            hdrs = {
+                str(k).strip(): str(v).strip()
+                for k, v in parsed["headers"].items()
+                if str(k).strip() and str(v).strip()
+            }
+            if hdrs:
+                cleaned["headers"] = hdrs
+
+    raw_user_vars = parsed.get("user_vars")
+    if raw_user_vars is not None:
+        if not isinstance(raw_user_vars, list):
+            return None, 'Page variables must be a list.'
+        seen_keys = set()
+        cleaned_vars = []
+        for item in raw_user_vars:
+            if not isinstance(item, dict):
+                continue
+            raw_key = str(item.get("key") or "").strip().lower()
+            if not raw_key:
+                continue
+            if not re.fullmatch(r'[a-z][a-z0-9_]{0,31}', raw_key):
+                return None, f'Variable name "{raw_key}" must start with a letter and use only lowercase letters, numbers, or underscores.'
+            if raw_key in RESERVED_VAR_KEYS:
+                return None, f'Variable name "{raw_key}" is reserved by the system — pick a different name.'
+            if raw_key in seen_keys:
+                return None, f'Duplicate variable name "{raw_key}" — each variable on a page must have a unique name.'
+            seen_keys.add(raw_key)
+            vtype = str(item.get("type") or "text").strip().lower()
+            if vtype not in ("text", "number", "datetime", "date"):
+                vtype = "text"
+            label = str(item.get("label") or raw_key.replace("_", " ").title()).strip()[:48]
+            default_val = str(item.get("default") if item.get("default") is not None else "").strip()[:120]
+            cleaned_vars.append({
+                "key": raw_key,
+                "label": label or raw_key,
+                "type": vtype,
+                "default": default_val,
+            })
+        if cleaned_vars:
+            cleaned["user_vars"] = cleaned_vars
+
+    return (cleaned if cleaned else None), None
+
+
 def _parse_page_form(existing: PageDefinition | None = None, for_user_id: int | None = None, admin_mode: bool = False):
     raw_slug = (request.form.get('slug') or '').strip().lower()
     label = (request.form.get('label') or '').strip()
@@ -977,18 +1096,9 @@ def _parse_page_form(existing: PageDefinition | None = None, for_user_id: int | 
         return None, f'Invalid Layout JSON: {exc}'
 
     raw_ds = (request.form.get('data_source_json') or '').strip()
-    data_source = None
-    if raw_ds:
-        try:
-            data_source = json.loads(raw_ds)
-            if not isinstance(data_source, dict):
-                return None, 'Data Source JSON must be an object (or left blank).'
-            if data_source.get("url"):
-                url_err = validate_public_http_url(str(data_source["url"]).strip())
-                if url_err:
-                    return None, url_err
-        except Exception as exc:
-            return None, f'Invalid Data Source JSON: {exc}'
+    data_source, ds_err = _validate_and_clean_data_source(raw_ds)
+    if ds_err:
+        return None, ds_err
 
     return {
         "slug": slug,
@@ -1026,7 +1136,7 @@ def _enable_page_on_board_if_owned(board_id: str | None, slug: str, user) -> boo
         return False
     cur = dict(load_settings(board_id) or {})
     if device.settings:
-        for mk in ("message_order", "message_colours", "page_overrides"):
+        for mk in ("message_order", "message_colours", "page_overrides", "page_vars"):
             if mk in device.settings:
                 cur[mk] = device.settings[mk]
     pages_list = list(cur.get("pages") or get_default_page_ids(device.size, _get_visible_pages_for_user(user)))
@@ -1035,7 +1145,7 @@ def _enable_page_on_board_if_owned(board_id: str | None, slug: str, user) -> boo
     cur["pages"] = pages_list
     device.settings = cur
     db.session.commit()
-    mqtt_settings = {k: v for k, v in cur.items() if k not in ("message_order", "message_colours", "page_overrides")}
+    mqtt_settings = {k: v for k, v in cur.items() if k not in ("message_order", "message_colours", "page_overrides", "page_vars")}
     try:
         _mqtt_publish(f"boards/{board_id}/settings", json.dumps(mqtt_settings))
     except Exception:
@@ -1060,7 +1170,7 @@ def board_customize_page(board_id, slug):
     reset_url = url_for('main.board_reset_page', board_id=board_id, slug=slug)
     cur_settings = dict(load_settings(board_id) or {})
     if isinstance(device.settings, dict):
-        for mk in ("message_order", "message_colours", "page_overrides"):
+        for mk in ("message_order", "message_colours", "page_overrides", "page_vars"):
             if mk in device.settings:
                 cur_settings[mk] = device.settings[mk]
 
@@ -1116,30 +1226,21 @@ def board_customize_page(board_id, slug):
             )
 
         raw_ds = (request.form.get('data_source_json') or '').strip()
-        data_source = None
-        if raw_ds:
-            try:
-                data_source = json.loads(raw_ds)
-                if not isinstance(data_source, dict):
-                    raise ValueError('Data Source JSON must be an object.')
-                if data_source.get("url"):
-                    url_err = validate_public_http_url(str(data_source["url"]).strip())
-                    if url_err:
-                        raise ValueError(url_err)
-            except Exception as exc:
-                flash(f'Invalid Data Source: {exc}', 'danger')
-                return render_template(
-                    'admin_page_editor.html',
-                    page=vpage,
-                    form_data=request.form,
-                    default_layout_json=request.form.get('layout_json', json.dumps(vpage.layout, indent=2)),
-                    admin_mode=False,
-                    is_override_editor=True,
-                    is_overridden=existing_ov is not None,
-                    reset_url=reset_url,
-                    back_url=back_url,
-                    return_board_id=board_id,
-                )
+        data_source, ds_err = _validate_and_clean_data_source(raw_ds)
+        if ds_err:
+            flash(f'Invalid Data Source: {ds_err}', 'danger')
+            return render_template(
+                'admin_page_editor.html',
+                page=vpage,
+                form_data=request.form,
+                default_layout_json=request.form.get('layout_json', json.dumps(vpage.layout, indent=2)),
+                admin_mode=False,
+                is_override_editor=True,
+                is_overridden=existing_ov is not None,
+                reset_url=reset_url,
+                back_url=back_url,
+                return_board_id=board_id,
+            )
 
         overrides[slug] = {
             "label": label,

@@ -488,10 +488,7 @@ def _default_countdown_target(now: datetime) -> str:
     return f"{target_year}-12-25T00:00"
 
 
-def _compute_countdown_vars(settings: dict, now: datetime) -> dict:
-    title = str(settings.get("countdown_title") or "Christmas").strip()[:24] or "Countdown"
-    raw_target = str(settings.get("countdown_target") or "").strip() or _default_countdown_target(now)
-
+def _compute_datetime_tokens(prefix: str, raw_target: str, now: datetime) -> dict:
     try:
         dt = datetime.fromisoformat(raw_target)
         if dt.tzinfo is None:
@@ -521,17 +518,65 @@ def _compute_countdown_vars(settings: dict, now: datetime) -> dict:
             sub_str = f"Until {dt.strftime('%H:%M')}"
 
     return {
-        "countdown_title": title.upper(),
-        "countdown_days": str(days),
-        "countdown_hours": f"{hours:02d}",
-        "countdown_mins": f"{mins:02d}",
-        "countdown_secs": f"{secs:02d}",
-        "countdown_date": dt.strftime("%d %b"),
-        "countdown_time": dt.strftime("%H:%M"),
-        "countdown_year": dt.strftime("%Y"),
-        "countdown_main": main_str,
-        "countdown_sub": sub_str,
+        f"{prefix}_days": str(days),
+        f"{prefix}_hours": f"{hours:02d}",
+        f"{prefix}_mins": f"{mins:02d}",
+        f"{prefix}_secs": f"{secs:02d}",
+        f"{prefix}_date": dt.strftime("%d %b"),
+        f"{prefix}_time": dt.strftime("%H:%M"),
+        f"{prefix}_year": dt.strftime("%Y"),
+        f"{prefix}_main": main_str,
+        f"{prefix}_sub": sub_str,
     }
+
+
+def _compute_countdown_vars(settings: dict, now: datetime, page_slug: str | None = None, page_label: str | None = None) -> dict:
+    all_page_vars = settings.get("page_vars") if isinstance(settings.get("page_vars"), dict) else {}
+    per_page = all_page_vars.get(page_slug) if (page_slug and isinstance(all_page_vars.get(page_slug), dict)) else {}
+
+    # Prefer per-page values; only fall back to legacy global countdown_* on the built-in 'countdown' page
+    legacy_title = settings.get("countdown_title") if page_slug in (None, "countdown") else None
+    legacy_target = settings.get("countdown_target") if page_slug in (None, "countdown") else None
+
+    fallback_title = (page_label or "Christmas") if page_slug not in (None, "countdown") else "Christmas"
+    title = str(per_page.get("countdown_title") or legacy_title or fallback_title).strip()[:24] or "Countdown"
+    raw_target = str(per_page.get("countdown_target") or legacy_target or "").strip() or _default_countdown_target(now)
+
+    return {
+        "countdown_title": title.upper(),
+        **_compute_datetime_tokens("countdown", raw_target, now),
+    }
+
+
+def _resolve_user_vars(page_dict: dict, settings: dict, slug: str, now: datetime) -> dict:
+    """Resolve user-configurable variables defined on a page, isolated per page slug."""
+    ds = page_dict.get("data_source")
+    if not isinstance(ds, dict):
+        return {}
+    user_vars = ds.get("user_vars")
+    if not isinstance(user_vars, list):
+        return {}
+
+    all_page_vars = settings.get("page_vars") if isinstance(settings.get("page_vars"), dict) else {}
+    saved_for_page = all_page_vars.get(slug) if isinstance(all_page_vars.get(slug), dict) else {}
+
+    resolved = {}
+    for item in user_vars:
+        if not isinstance(item, dict):
+            continue
+        key = str(item.get("key") or "").strip()
+        if not key:
+            continue
+        vtype = str(item.get("type") or "text").strip().lower()
+        default_val = str(item.get("default") if item.get("default") is not None else "")
+        raw_val = saved_for_page.get(key)
+        val = str(raw_val) if raw_val is not None and str(raw_val) != "" else default_val
+
+        resolved[key] = val
+        if vtype == "datetime":
+            target_str = val.strip() or _default_countdown_target(now)
+            resolved.update(_compute_datetime_tokens(key, target_str, now))
+    return resolved
 
 
 def compile_board_scene(
@@ -581,7 +626,8 @@ def compile_board_scene(
         "link_line_2": chunks[1] if len(chunks) > 1 else "",
         "link_line_3": chunks[2] if len(chunks) > 2 else "",
         "link_line_4": chunks[3] if len(chunks) > 3 else "",
-        **_compute_countdown_vars(settings, now),
+        **_compute_countdown_vars(settings, now, page_slug=slug, page_label=page_dict.get("label")),
+        **_resolve_user_vars(page_dict, settings, slug, now),
     }
 
     ds = page_dict.get("data_source")

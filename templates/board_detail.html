@@ -313,6 +313,12 @@
                         <button type="button" class="btn btn-primary" id="saveCountdownBtn">Save Countdown</button>
                     </div>
 
+                    <!-- 4B. CUSTOM USER-CONFIGURABLE PAGE VARIABLES -->
+                    <div id="ctxCustomVars" class="d-none">
+                        <div class="row g-3 mb-3" id="ctxCustomVarsFields"></div>
+                        <button type="button" class="btn btn-primary" id="saveCustomVarsBtn">Save Page Settings</button>
+                    </div>
+
                     <!-- 5. GENERIC / NO EXTRA SETTINGS NEEDED -->
                     <div id="ctxInfo" class="d-none text-muted small py-2">
                         This page has no per-board settings to configure — it updates automatically.
@@ -421,6 +427,8 @@
     const BOARD_ID = {{ device.board_id | tojson }};
     const BOARD_SIZE = {{ (device.size or 'large') | tojson }};
     const PAGE_CAPABILITIES = {{ page_capabilities | tojson }};
+    const PAGE_VARS = {{ page_vars_by_slug | tojson }};
+    const DEFAULT_COUNTDOWN_TARGET = {{ settings.default_countdown_target | tojson }};
     let boardMessages = {{ board_messages | tojson }};
     let activeMode = {{ current_mode | tojson }};
 </script>
@@ -451,8 +459,10 @@
         metro: document.getElementById('ctxMetro'),
         weather: document.getElementById('ctxWeather'),
         countdown: document.getElementById('ctxCountdown'),
+        customVars: document.getElementById('ctxCustomVars'),
         info: document.getElementById('ctxInfo'),
     };
+    const ctxCustomVarsFields = document.getElementById('ctxCustomVarsFields');
     const weatherHoursWrap = document.getElementById('weatherHoursWrap');
     const editPageStudioBtn = document.getElementById('editPageStudioBtn');
 
@@ -590,16 +600,64 @@
                 liveEmpty.classList.remove('d-none');
             }
 
+            const hasUserVars = Array.isArray(caps.user_vars) && caps.user_vars.length > 0;
+            hasSettingsPanel = false;
+
             if (caps.has_metro) {
                 ctxPanels.metro.classList.remove('d-none');
+                hasSettingsPanel = true;
             } else if (caps.has_weather_map) {
                 ctxPanels.weather.classList.remove('d-none');
                 weatherHoursWrap.classList.toggle('d-none', !caps.has_weather_hours);
                 ensureWeatherMap();
+                hasSettingsPanel = true;
             } else if (caps.has_countdown) {
+                const pvars = PAGE_VARS[activeMode] || {};
+                document.getElementById('countdownTitleInput').value =
+                    pvars.countdown_title || (activeMode === 'countdown' ? 'Christmas' : pageLabel);
+                document.getElementById('countdownTargetInput').value =
+                    pvars.countdown_target || DEFAULT_COUNTDOWN_TARGET;
                 ctxPanels.countdown.classList.remove('d-none');
-            } else {
-                hasSettingsPanel = false;
+                hasSettingsPanel = true;
+            }
+
+            if (hasUserVars) {
+                const pvars = PAGE_VARS[activeMode] || {};
+                ctxCustomVarsFields.innerHTML = '';
+                if (hasSettingsPanel) {
+                    const hr = document.createElement('hr');
+                    hr.className = 'my-2';
+                    ctxCustomVarsFields.appendChild(hr);
+                }
+                caps.user_vars.forEach(uv => {
+                    const col = document.createElement('div');
+                    col.className = 'col-md-6';
+                    const id = `customVar_${uv.key}`;
+                    const inputType = uv.type === 'datetime' ? 'datetime-local'
+                        : (uv.type === 'date' ? 'date'
+                        : (uv.type === 'number' ? 'number' : 'text'));
+                    const labelEl = document.createElement('label');
+                    labelEl.className = 'form-label';
+                    labelEl.setAttribute('for', id);
+                    labelEl.textContent = uv.label || uv.key;
+
+                    const inputEl = document.createElement('input');
+                    inputEl.type = inputType;
+                    inputEl.className = 'form-control custom-page-var-input';
+                    inputEl.id = id;
+                    inputEl.dataset.varKey = uv.key;
+                    inputEl.maxLength = 120;
+                    const savedVal = pvars[uv.key];
+                    inputEl.value = (savedVal !== undefined && savedVal !== null && savedVal !== '')
+                        ? savedVal
+                        : (uv.default || '');
+
+                    col.appendChild(labelEl);
+                    col.appendChild(inputEl);
+                    ctxCustomVarsFields.appendChild(col);
+                });
+                ctxPanels.customVars.classList.remove('d-none');
+                hasSettingsPanel = true;
             }
         }
         ctxCard.classList.toggle('d-none', !hasSettingsPanel);
@@ -782,11 +840,33 @@
             flashFeedback(ctxSaveFeedback, 'Pick a target date and time.', true);
             return;
         }
+        const slugAtSave = activeMode;
         savePartialSettings(
-            { countdown_title: title, countdown_target: target },
+            { page_slug: slugAtSave, countdown_title: title, countdown_target: target },
             ctxSaveFeedback,
             'Countdown saved & pushed!'
-        );
+        ).then(res => {
+            if (res) {
+                PAGE_VARS[slugAtSave] = { ...(PAGE_VARS[slugAtSave] || {}), countdown_title: title, countdown_target: target };
+            }
+        });
+    });
+
+    document.getElementById('saveCustomVarsBtn').addEventListener('click', () => {
+        const slugAtSave = activeMode;
+        const values = {};
+        ctxCustomVarsFields.querySelectorAll('.custom-page-var-input').forEach(inp => {
+            values[inp.dataset.varKey] = inp.value;
+        });
+        savePartialSettings(
+            { page_slug: slugAtSave, page_vars: values },
+            ctxSaveFeedback,
+            'Page settings saved & pushed!'
+        ).then(res => {
+            if (res) {
+                PAGE_VARS[slugAtSave] = { ...(PAGE_VARS[slugAtSave] || {}), ...values };
+            }
+        });
     });
 
     // --- PAGES CHECKLIST & REORDERING ---
