@@ -3,11 +3,6 @@
 {% block title %}{{ device.name if device.name else 'Board ' ~ device.board_id }}{% endblock %}
 
 {% block head %}
-<link
-    rel="stylesheet"
-    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
-    crossorigin=""
-/>
 <style>
     .led-bezel {
         background: #111;
@@ -422,7 +417,6 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
 <script>
     const BOARD_ID = {{ device.board_id | tojson }};
     const BOARD_SIZE = {{ (device.size or 'large') | tojson }};
@@ -471,9 +465,10 @@
         }, 3000);
     }
 
-    // --- LEAFLET WEATHER MAP (lazy-initialized / resized when visible) ---
+    // --- LEAFLET WEATHER MAP (lazy-loaded & initialized only when Weather panel is visible) ---
     let leafletMap = null;
     let leafletMarker = null;
+    let leafletLoading = null;
     let selectedLat = parseFloat(document.getElementById('weatherMap').dataset.lat);
     let selectedLon = parseFloat(document.getElementById('weatherMap').dataset.lon);
     if (Number.isNaN(selectedLat) || Number.isNaN(selectedLon) || (selectedLat === 0 && selectedLon === 0)) {
@@ -481,23 +476,45 @@
         selectedLon = -1.4250;
     }
 
-    function ensureWeatherMap() {
-        if (!leafletMap) {
-            leafletMap = L.map('weatherMap').setView([selectedLat, selectedLon], 12);
-            L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-                maxZoom: 19,
-                attribution: '&copy; OpenStreetMap contributors'
-            }).addTo(leafletMap);
-            leafletMarker = L.marker([selectedLat, selectedLon], { draggable: true }).addTo(leafletMap);
+    function loadLeafletAssets() {
+        if (window.L) return Promise.resolve();
+        if (leafletLoading) return leafletLoading;
+        leafletLoading = new Promise((resolve, reject) => {
+            const link = document.createElement('link');
+            link.rel = 'stylesheet';
+            link.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
+            link.crossOrigin = '';
+            document.head.appendChild(link);
 
-            leafletMap.on('click', e => updatePin(e.latlng.lat, e.latlng.lng));
-            leafletMarker.on('dragend', () => {
-                const p = leafletMarker.getLatLng();
-                updatePin(p.lat, p.lng);
-            });
-            updatePin(selectedLat, selectedLon);
-        }
-        setTimeout(() => leafletMap.invalidateSize(), 60);
+            const script = document.createElement('script');
+            script.src = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
+            script.crossOrigin = '';
+            script.onload = resolve;
+            script.onerror = reject;
+            document.head.appendChild(script);
+        });
+        return leafletLoading;
+    }
+
+    function ensureWeatherMap() {
+        loadLeafletAssets().then(() => {
+            if (!leafletMap) {
+                leafletMap = L.map('weatherMap').setView([selectedLat, selectedLon], 12);
+                L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+                    maxZoom: 19,
+                    attribution: '&copy; OpenStreetMap contributors'
+                }).addTo(leafletMap);
+                leafletMarker = L.marker([selectedLat, selectedLon], { draggable: true }).addTo(leafletMap);
+
+                leafletMap.on('click', e => updatePin(e.latlng.lat, e.latlng.lng));
+                leafletMarker.on('dragend', () => {
+                    const p = leafletMarker.getLatLng();
+                    updatePin(p.lat, p.lng);
+                });
+                updatePin(selectedLat, selectedLon);
+            }
+            setTimeout(() => leafletMap.invalidateSize(), 60);
+        }).catch(() => {});
     }
 
     function updatePin(lat, lon, zoom) {
@@ -588,8 +605,53 @@
         ctxCard.classList.toggle('d-none', !hasSettingsPanel);
     }
 
-    // --- REMOTE COMMANDS & SSE LIVE STREAM ---
+    // --- REMOTE COMMANDS & LIGHTWEIGHT LIVE POLLING ---
     let lastFrameTs = null;
+    let statusPollInFlight = false;
+
+    function applySnapshot(snap) {
+        if (!snap) return;
+        const dotClass = snap.online ? 'status-online' : 'status-offline';
+        liveStatusEl.innerHTML = `<span class="status-dot ${dotClass}"></span>${snap.online ? 'Live' : 'Offline'}`;
+
+        if (snap.mode && snap.mode !== activeMode) {
+            syncContextualUI(snap.mode);
+        }
+
+        if (snap.has_frame && snap.frame_ts && snap.frame_ts !== lastFrameTs) {
+            lastFrameTs = snap.frame_ts;
+            const nextUrl = `/api/board/${encodeURIComponent(BOARD_ID)}/frame?ts=${encodeURIComponent(snap.frame_ts)}`;
+            const loader = new Image();
+            loader.onload = () => {
+                liveImg.src = nextUrl;
+                const caps = PAGE_CAPABILITIES[activeMode] || {};
+                if (!caps.has_messages) {
+                    liveImg.classList.remove('d-none');
+                    liveEmpty.classList.add('d-none');
+                }
+            };
+            loader.src = nextUrl;
+        }
+    }
+
+    async function pollBoardStatus(force = false) {
+        if (statusPollInFlight || (!force && document.hidden)) return;
+        statusPollInFlight = true;
+        try {
+            const resp = await fetch(`/api/board/${encodeURIComponent(BOARD_ID)}/status`, { cache: 'no-store' });
+            if (resp.ok) {
+                applySnapshot(await resp.json());
+            }
+        } catch (_) {
+        } finally {
+            statusPollInFlight = false;
+        }
+    }
+
+    function scheduleQuickRefresh() {
+        setTimeout(() => pollBoardStatus(true), 120);
+        setTimeout(() => pollBoardStatus(true), 450);
+    }
 
     async function sendCommand(payload, btn) {
         if (btn) btn.disabled = true;
@@ -602,9 +664,14 @@
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(payload),
             });
+            const d = await resp.json().catch(() => ({}));
             if (!resp.ok) {
-                const d = await resp.json().catch(() => ({}));
                 flashFeedback(globalFeedback, d.error || 'Command failed.', true);
+            } else {
+                if (d.mode && d.mode !== activeMode) {
+                    syncContextualUI(d.mode);
+                }
+                scheduleQuickRefresh();
             }
         } catch (_) {
             flashFeedback(globalFeedback, 'Network error sending command.', true);
@@ -623,33 +690,11 @@
         });
     });
 
-    const sse = new EventSource(`/api/board/${encodeURIComponent(BOARD_ID)}/stream`);
-    sse.onmessage = event => {
-        try {
-            const snap = JSON.parse(event.data);
-            const dotClass = snap.online ? 'status-online' : 'status-offline';
-            liveStatusEl.innerHTML = `<span class="status-dot ${dotClass}"></span>${snap.online ? 'Live' : 'Offline'}`;
-
-            if (snap.mode && snap.mode !== activeMode) {
-                syncContextualUI(snap.mode);
-            }
-
-            if (snap.has_frame && snap.frame_ts && snap.frame_ts !== lastFrameTs) {
-                lastFrameTs = snap.frame_ts;
-                const nextUrl = `/api/board/${encodeURIComponent(BOARD_ID)}/frame?ts=${encodeURIComponent(snap.frame_ts)}`;
-                const loader = new Image();
-                loader.onload = () => {
-                    liveImg.src = nextUrl;
-                    const caps = PAGE_CAPABILITIES[activeMode] || {};
-                    if (!caps.has_messages) {
-                        liveImg.classList.remove('d-none');
-                        liveEmpty.classList.add('d-none');
-                    }
-                };
-                loader.src = nextUrl;
-            }
-        } catch (_) {}
-    };
+    pollBoardStatus(true);
+    setInterval(() => pollBoardStatus(false), 1000);
+    document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) pollBoardStatus(true);
+    });
 
     // --- PARTIAL SETTINGS SAVES ---
     async function savePartialSettings(payload, feedbackEl, successMsg) {
@@ -665,6 +710,7 @@
                 return null;
             }
             flashFeedback(feedbackEl, successMsg);
+            scheduleQuickRefresh();
             return data;
         } catch (_) {
             flashFeedback(feedbackEl, 'Network error saving settings.', true);

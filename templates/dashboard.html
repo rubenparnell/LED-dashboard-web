@@ -168,12 +168,29 @@
         }
     }
 
-    document.querySelectorAll('.board-card').forEach(card => {
-        const boardId = card.dataset.boardId;
-        const source = new EventSource(`/api/board/${encodeURIComponent(boardId)}/stream`);
-        source.onmessage = event => {
-            try { applyBoardSnapshot(JSON.parse(event.data)); } catch (_) {}
-        };
-    });
+    const boardCards = document.querySelectorAll('.board-card');
+    if (boardCards.length > 0) {
+        let pollInFlight = false;
+        async function pollAllBoards() {
+            if (pollInFlight || document.hidden) return;
+            pollInFlight = true;
+            try {
+                const resp = await fetch('/api/boards/status', { cache: 'no-store' });
+                if (resp.ok) {
+                    const data = await resp.json();
+                    const boards = data.boards || {};
+                    Object.values(boards).forEach(snap => applyBoardSnapshot(snap));
+                }
+            } catch (_) {
+            } finally {
+                pollInFlight = false;
+            }
+        }
+        pollAllBoards();
+        setInterval(pollAllBoards, 3000);
+        document.addEventListener('visibilitychange', () => {
+            if (!document.hidden) pollAllBoards();
+        });
+    }
 </script>
 {% endblock %}

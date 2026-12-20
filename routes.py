@@ -1614,6 +1614,18 @@ def api_get_board_frame(board_id):
     return resp
 
 
+@main.route('/api/boards/status', methods=['GET'])
+@login_required
+def api_get_all_boards_status():
+    links = db.session.query(UserDeviceLink).filter_by(user_id=current_user.id).all()
+    snapshots = {}
+    for link in links:
+        if link.device:
+            _, snap = shared_state.get_snapshot(link.device.board_id)
+            snapshots[link.device.board_id] = snap
+    return jsonify({"boards": snapshots})
+
+
 @main.route('/api/board/<board_id>/status', methods=['GET'])
 @login_required
 def api_get_board_status(board_id):
@@ -1624,14 +1636,8 @@ def api_get_board_status(board_id):
     if not link and not is_admin_user(current_user):
         return jsonify({"error": "Forbidden"}), 403
 
-    frame_info = shared_state.get_frame(board_id)
-    return jsonify({
-        "board_id": board_id,
-        "mode": shared_state.board_mode.get(board_id),
-        "has_frame": frame_info is not None,
-        "frame_ts": frame_info["ts"] if frame_info else None,
-        "online": bool(frame_info and (time.time() - frame_info["ts"]) < 60),
-    })
+    _, snapshot = shared_state.get_snapshot(board_id)
+    return jsonify(snapshot)
 
 
 @main.route('/api/board/<board_id>/stream', methods=['GET'])
@@ -1643,6 +1649,9 @@ def api_board_stream(board_id):
     link = UserDeviceLink.query.filter_by(user_id=current_user.id, device_id=device.id).first()
     if not link and not is_admin_user(current_user):
         abort(403)
+
+    # Release the DB connection back to the pool before entering the long-lived stream
+    db.session.remove()
 
     def event_stream():
         version, snapshot = shared_state.get_snapshot(board_id)
