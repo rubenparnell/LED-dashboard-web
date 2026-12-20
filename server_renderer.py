@@ -33,7 +33,11 @@ TEMP_COLOUR = (252, 238, 70)
 UV_COLOUR = (253, 72, 34)
 
 _VAR_RE = re.compile(r"\{\{\s*([\w.-]+)\s*\}\}")
-_LOCAL_CLOCK_VARS = {"time", "time_hms", "date"}
+_LOCAL_CLOCK_VARS = {
+    "time", "time_hms", "date",
+    "hour", "minute", "second",
+    "day_name", "day", "month", "year",
+}
 
 _FONTS = None
 
@@ -499,12 +503,13 @@ def _compute_countdown_vars(settings: dict, now: datetime) -> dict:
 
     total_sec = int((dt - now).total_seconds())
     if total_sec <= 0:
+        days = hours = mins = secs = 0
         main_str = "DONE!"
         sub_str = dt.strftime("%d %b %H:%M")
     else:
         days, rem = divmod(total_sec, 86400)
         hours, rem = divmod(rem, 3600)
-        mins, _ = divmod(rem, 60)
+        mins, secs = divmod(rem, 60)
         if days >= 100:
             main_str = f"{days} DAYS"
             sub_str = dt.strftime("%d %b %Y")
@@ -517,6 +522,13 @@ def _compute_countdown_vars(settings: dict, now: datetime) -> dict:
 
     return {
         "countdown_title": title.upper(),
+        "countdown_days": str(days),
+        "countdown_hours": f"{hours:02d}",
+        "countdown_mins": f"{mins:02d}",
+        "countdown_secs": f"{secs:02d}",
+        "countdown_date": dt.strftime("%d %b"),
+        "countdown_time": dt.strftime("%H:%M"),
+        "countdown_year": dt.strftime("%Y"),
         "countdown_main": main_str,
         "countdown_sub": sub_str,
     }
@@ -551,7 +563,14 @@ def compile_board_scene(
     variables = {
         "time": now.strftime("%H:%M"),
         "time_hms": now.strftime("%H:%M:%S"),
+        "hour": now.strftime("%H"),
+        "minute": now.strftime("%M"),
+        "second": now.strftime("%S"),
         "date": now.strftime("%a %d %b"),
+        "day_name": now.strftime("%a"),
+        "day": now.strftime("%d"),
+        "month": now.strftime("%b"),
+        "year": now.strftime("%Y"),
         "board_id": board_id,
         "lat": settings.get("lat", 0.0),
         "lon": settings.get("lon", 0.0),

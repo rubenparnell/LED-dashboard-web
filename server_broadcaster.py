@@ -86,6 +86,9 @@ def push_scene_for_board(board_id: str, mode: str | None = None) -> bool:
             if not page_dict:
                 return False
             settings, msg_dicts = _load_board_context(board_id)
+            overrides = settings.get("page_overrides") if isinstance(settings, dict) else None
+            if isinstance(overrides, dict) and isinstance(overrides.get(target_mode), dict):
+                page_dict = {**page_dict, **overrides[target_mode], "slug": target_mode, "id": target_mode}
             scene, preview_png = compile_board_scene(
                 page_dict=page_dict,
                 board_id=board_id,

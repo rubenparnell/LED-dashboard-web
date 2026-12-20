@@ -110,8 +110,8 @@ DEFAULT_PAGE_BLUEPRINTS = [
             {"type": "rect", "x": 0, "y": 0, "w": 96, "h": 9, "fill": "#1f2937"},
             {"type": "text", "x": 48, "y": 2, "font": "4x6", "colour": "#06ea31", "align": "center", "value": "{{ countdown_title }}"},
             {"type": "line", "x1": 0, "y1": 10, "x2": 95, "y2": 10, "colour": "#f67319", "width": 1},
-            {"type": "text", "x": 48, "y": 15, "font": "10x20", "colour": "#ffffff", "align": "center", "value": "{{ countdown_main }}"},
-            {"type": "text", "x": 48, "y": 39, "font": "4x6", "colour": "#21e3fd", "align": "center", "value": "{{ countdown_sub }}"},
+            {"type": "text", "x": 48, "y": 15, "font": "10x20", "colour": "#ffffff", "align": "center", "value": "{{ countdown_days }}d {{ countdown_hours }}h"},
+            {"type": "text", "x": 48, "y": 39, "font": "4x6", "colour": "#21e3fd", "align": "center", "value": "{{ countdown_mins }}m · {{ countdown_date }} {{ countdown_time }}"},
         ],
     },
     {

@@ -2,15 +2,12 @@ from flask import Blueprint, render_template, request, redirect, url_for, flash,
 from flask_login import login_user, login_required, logout_user, current_user
 from functools import wraps
 import hmac
-import ipaddress
 import requests
 import json
 import os
 import re
 import secrets
-import socket
 import time
-from urllib.parse import urlparse
 import paho.mqtt.publish as publish
 import ssl
 import random
@@ -306,14 +303,26 @@ def board_detail(board_id):
 
     catalog = _get_visible_pages_for_user(current_user)
     raw_settings = load_settings(board_id) or {}
+    board_overrides = (device.settings or {}).get("page_overrides") if isinstance(device.settings, dict) else {}
+    if not isinstance(board_overrides, dict):
+        board_overrides = {}
+
     ordered_pages = build_ordered_page_list(raw_settings.get("pages"), device.size, catalog)
     by_slug_meta = {p["slug"]: p for p in catalog}
     for op in ordered_pages:
         src = by_slug_meta.get(op["id"], {})
+        override = board_overrides.get(op["id"])
+        if isinstance(override, dict) and override.get("label"):
+            op["label"] = override["label"]
         op["id_db"] = src.get("id_db")
-        op["can_edit"] = bool(src.get("can_edit", False))
         op["is_custom_user"] = src.get("owner_user_id") is not None
         op["admin_only"] = bool(src.get("admin_only", False))
+        op["is_overridden"] = op["id"] in board_overrides
+        # Every page on the board can now be opened in the Visual Page Studio
+        if op["is_custom_user"] and src.get("can_edit") and op["id_db"]:
+            op["edit_url"] = url_for("main.user_edit_page", page_id=op["id_db"], board_id=board_id)
+        else:
+            op["edit_url"] = url_for("main.board_customize_page", board_id=board_id, slug=op["id"])
     enabled_pages = [p for p in ordered_pages if p["enabled"]]
 
     # Normalize forecast hours to 4 integer slots
@@ -339,11 +348,12 @@ def board_detail(board_id):
     except (TypeError, ValueError):
         lon_val = 0.0
 
-    # Inspect each page blueprint so contextual settings match what the page actually displays
+    # Inspect each page blueprint (including any per-board override) for contextual settings
     page_capabilities = {}
     for p in catalog:
         slug = p["slug"]
-        layout_els = p.get("layout") or []
+        ov = board_overrides.get(slug) if isinstance(board_overrides.get(slug), dict) else None
+        layout_els = (ov.get("layout") if ov and "layout" in ov else p.get("layout")) or []
         widgets = {
             el.get("widget")
             for el in layout_els
@@ -353,16 +363,23 @@ def board_detail(board_id):
             isinstance(el, dict) and el.get("type") == "text" and "countdown_" in str(el.get("value", ""))
             for el in layout_els
         )
+        is_user_owned = p.get("owner_user_id") is not None
+        if is_user_owned and p.get("can_edit") and p.get("id_db"):
+            edit_url = url_for("main.user_edit_page", page_id=p["id_db"], board_id=board_id)
+        else:
+            edit_url = url_for("main.board_customize_page", board_id=board_id, slug=slug)
         page_capabilities[slug] = {
-            "label": p.get("label", slug),
+            "label": (ov.get("label") if ov and ov.get("label") else p.get("label", slug)),
             "id_db": p.get("id_db"),
-            "can_edit": bool(p.get("can_edit", False)),
+            "can_edit": True,
+            "edit_url": edit_url,
+            "is_overridden": ov is not None,
             "has_metro": ("metro_platform" in widgets) or slug == "metro",
             "has_weather_map": bool({"weather_columns", "weather_graph"} & widgets) or slug in ("weather", "weather_graph"),
             "has_weather_hours": ("weather_columns" in widgets) or slug == "weather",
             "has_messages": ("messages_board" in widgets) or slug == "messages",
             "has_countdown": uses_countdown,
-            "screen_off": bool(p.get("screen_off", False)) or slug == "off",
+            "screen_off": bool((ov.get("screen_off") if ov and "screen_off" in ov else p.get("screen_off", False))) or slug == "off",
         }
 
     frame_info = shared_state.get_frame(board_id)
@@ -418,7 +435,7 @@ def api_update_board_settings(board_id):
     data = request.get_json(silent=True) or {}
     current_settings = dict(load_settings(board_id) or {})
     if device.settings:
-        for meta_key in ("message_order", "message_colours"):
+        for meta_key in ("message_order", "message_colours", "page_overrides"):
             if meta_key in device.settings:
                 current_settings[meta_key] = device.settings[meta_key]
 
@@ -480,7 +497,10 @@ def api_update_board_settings(board_id):
     db.session.commit()
 
     # Broadcast updated settings & re-render current board scene immediately
-    mqtt_settings = {k: v for k, v in current_settings.items() if k not in ("message_order", "message_colours")}
+    mqtt_settings = {
+        k: v for k, v in current_settings.items()
+        if k not in ("message_order", "message_colours", "page_overrides")
+    }
     try:
         _mqtt_publish(f"boards/{board_id}/settings", json.dumps(mqtt_settings))
     except Exception as exc:
@@ -879,9 +899,13 @@ def api_board_scene(board_id):
         "station1": "TYN", "platform1": "1", "station2": "TYN", "platform2": "2",
         "lat": 55.017, "lon": -1.425, "forecast_hours": [9, 12, 15, 18],
     }
+    page_dict = page.to_manifest_dict()
+    overrides = (device.settings or {}).get("page_overrides") if (device and isinstance(device.settings, dict)) else None
+    if isinstance(overrides, dict) and isinstance(overrides.get(mode), dict):
+        page_dict = {**page_dict, **overrides[mode], "slug": mode, "id": mode}
     msg_dicts = [{"text": m.message or "", "colour": _get_message_colour(device, m)} for m in ordered_msgs]
     dashboard_url = os.getenv("DASHBOARD_URL", request.host_url.rstrip("/"))
-    scene, preview_png = compile_board_scene(page.to_manifest_dict(), board_id, settings, msg_dicts, dashboard_url)
+    scene, preview_png = compile_board_scene(page_dict, board_id, settings, msg_dicts, dashboard_url)
     shared_state.set_frame(board_id, preview_png, time.time())
     return jsonify(scene), 200
 
@@ -986,7 +1010,7 @@ def _default_starter_layout():
         {"type": "rect", "x": 0, "y": 0, "w": 96, "h": 9, "fill": "#1f2937"},
         {"type": "text", "x": 48, "y": 2, "font": "4x6", "colour": "#06ea31", "align": "center", "value": "MY PAGE"},
         {"type": "line", "x1": 0, "y1": 10, "x2": 95, "y2": 10, "colour": "#f67319", "width": 1},
-        {"type": "text", "x": 48, "y": 18, "font": "5x8", "colour": "#ffffff", "align": "center", "value": "{{ message }}"},
+        {"type": "text", "x": 48, "y": 18, "font": "5x8", "colour": "#ffffff", "align": "center", "value": "{{ day_name }} {{ day }} {{ month }}"},
         {"type": "text", "x": 48, "y": 38, "font": "4x6", "colour": "#21e3fd", "align": "center", "value": "{{ time }}"},
     ]
 
@@ -1002,7 +1026,7 @@ def _enable_page_on_board_if_owned(board_id: str | None, slug: str, user) -> boo
         return False
     cur = dict(load_settings(board_id) or {})
     if device.settings:
-        for mk in ("message_order", "message_colours"):
+        for mk in ("message_order", "message_colours", "page_overrides"):
             if mk in device.settings:
                 cur[mk] = device.settings[mk]
     pages_list = list(cur.get("pages") or get_default_page_ids(device.size, _get_visible_pages_for_user(user)))
@@ -1011,12 +1035,161 @@ def _enable_page_on_board_if_owned(board_id: str | None, slug: str, user) -> boo
     cur["pages"] = pages_list
     device.settings = cur
     db.session.commit()
-    mqtt_settings = {k: v for k, v in cur.items() if k not in ("message_order", "message_colours")}
+    mqtt_settings = {k: v for k, v in cur.items() if k not in ("message_order", "message_colours", "page_overrides")}
     try:
         _mqtt_publish(f"boards/{board_id}/settings", json.dumps(mqtt_settings))
     except Exception:
         pass
     return True
+
+
+@main.route('/board/<board_id>/pages/<slug>/customize', methods=['GET', 'POST'])
+@login_required
+def board_customize_page(board_id, slug):
+    device = Device.query.filter_by(board_id=board_id).first_or_404()
+    link = UserDeviceLink.query.filter_by(user_id=current_user.id, device_id=device.id).first()
+    if not link and not is_admin_user(current_user):
+        abort(403)
+
+    _ensure_default_pages_seeded(seed_missing=False)
+    base_page = PageDefinition.query.filter_by(slug=slug, enabled=True).first_or_404()
+    if not base_page.is_visible_to(current_user.id, is_admin=is_admin_user(current_user)):
+        abort(403)
+
+    back_url = url_for('main.board_detail', board_id=board_id)
+    reset_url = url_for('main.board_reset_page', board_id=board_id, slug=slug)
+    cur_settings = dict(load_settings(board_id) or {})
+    if isinstance(device.settings, dict):
+        for mk in ("message_order", "message_colours", "page_overrides"):
+            if mk in device.settings:
+                cur_settings[mk] = device.settings[mk]
+
+    overrides = dict(cur_settings.get("page_overrides") or {})
+    existing_ov = overrides.get(slug) if isinstance(overrides.get(slug), dict) else None
+    merged_dict = {**base_page.to_manifest_dict(), **(existing_ov or {})}
+
+    class _VirtualPage:
+        def __init__(self, d, db_id):
+            self.id = db_id
+            self.slug = d["slug"]
+            self.label = d.get("label", d["slug"])
+            self.sizes = d.get("sizes") or ["large"]
+            self.refresh_seconds = int(d.get("refresh_seconds", 30))
+            self.brightness = int(d.get("brightness", 100))
+            self.layout = d.get("layout") or []
+            self.clean_data_source = d.get("data_source")
+            self.enabled = True
+            self.is_default = bool(d.get("default", False))
+            self.screen_off = bool(d.get("screen_off", False))
+            self.admin_only = bool(d.get("admin_only", False))
+
+    vpage = _VirtualPage(merged_dict, base_page.id)
+
+    if request.method == 'POST':
+        label = (request.form.get('label') or base_page.label).strip()[:64] or base_page.label
+        try:
+            refresh_seconds = max(1, min(86400, int(request.form.get('refresh_seconds', vpage.refresh_seconds))))
+        except (TypeError, ValueError):
+            refresh_seconds = vpage.refresh_seconds
+        try:
+            brightness = max(0, min(100, int(request.form.get('brightness', vpage.brightness))))
+        except (TypeError, ValueError):
+            brightness = vpage.brightness
+
+        try:
+            layout = json.loads(request.form.get('layout_json') or '[]')
+            if not isinstance(layout, list):
+                raise ValueError('Layout JSON must be a list of drawing elements.')
+        except Exception as exc:
+            flash(f'Invalid Layout JSON: {exc}', 'danger')
+            return render_template(
+                'admin_page_editor.html',
+                page=vpage,
+                form_data=request.form,
+                default_layout_json=request.form.get('layout_json', json.dumps(vpage.layout, indent=2)),
+                admin_mode=False,
+                is_override_editor=True,
+                is_overridden=existing_ov is not None,
+                reset_url=reset_url,
+                back_url=back_url,
+                return_board_id=board_id,
+            )
+
+        raw_ds = (request.form.get('data_source_json') or '').strip()
+        data_source = None
+        if raw_ds:
+            try:
+                data_source = json.loads(raw_ds)
+                if not isinstance(data_source, dict):
+                    raise ValueError('Data Source JSON must be an object.')
+                if data_source.get("url"):
+                    url_err = validate_public_http_url(str(data_source["url"]).strip())
+                    if url_err:
+                        raise ValueError(url_err)
+            except Exception as exc:
+                flash(f'Invalid Data Source: {exc}', 'danger')
+                return render_template(
+                    'admin_page_editor.html',
+                    page=vpage,
+                    form_data=request.form,
+                    default_layout_json=request.form.get('layout_json', json.dumps(vpage.layout, indent=2)),
+                    admin_mode=False,
+                    is_override_editor=True,
+                    is_overridden=existing_ov is not None,
+                    reset_url=reset_url,
+                    back_url=back_url,
+                    return_board_id=board_id,
+                )
+
+        overrides[slug] = {
+            "label": label,
+            "refresh_seconds": refresh_seconds,
+            "brightness": brightness,
+            "layout": layout,
+            "data_source": data_source,
+        }
+        cur_settings["page_overrides"] = overrides
+        device.settings = cur_settings
+        db.session.commit()
+
+        push_scene_async(board_id, slug)
+        flash(f'Customized "{label}" for this board!', 'success')
+        return redirect(back_url)
+
+    return render_template(
+        'admin_page_editor.html',
+        page=vpage,
+        form_data={},
+        default_layout_json=json.dumps(vpage.layout or [], indent=2),
+        admin_mode=False,
+        is_override_editor=True,
+        is_overridden=existing_ov is not None,
+        reset_url=reset_url,
+        back_url=back_url,
+        return_board_id=board_id,
+    )
+
+
+@main.route('/board/<board_id>/pages/<slug>/reset', methods=['POST'])
+@login_required
+def board_reset_page(board_id, slug):
+    device = Device.query.filter_by(board_id=board_id).first_or_404()
+    link = UserDeviceLink.query.filter_by(user_id=current_user.id, device_id=device.id).first()
+    if not link and not is_admin_user(current_user):
+        abort(403)
+
+    cur_settings = dict(device.settings or {})
+    overrides = dict(cur_settings.get("page_overrides") or {})
+    if slug in overrides:
+        overrides.pop(slug, None)
+        cur_settings["page_overrides"] = overrides
+        device.settings = cur_settings
+        db.session.commit()
+        push_scene_async(board_id, slug)
+        flash(f'Restored "{slug}" back to default layout!', 'success')
+    else:
+        flash(f'"{slug}" is already using the default layout.', 'info')
+    return redirect(url_for('main.board_detail', board_id=board_id))
 
 
 @main.route('/pages/new', methods=['GET', 'POST'])
@@ -1268,15 +1441,49 @@ def admin_edit_page(page_id):
             flash(f'Page "{page.label}" saved (v{page.version}), but MQTT broadcast failed.', 'warning')
         return redirect(back_url)
 
+    default_slugs = {bp["slug"] for bp in get_default_blueprints_copy()}
+    reset_url = url_for('main.admin_reset_page_default', page_id=page.id) if page.slug in default_slugs else None
+
     return render_template(
         'admin_page_editor.html',
         page=page,
         form_data={},
         default_layout_json=json.dumps(page.layout or [], indent=2),
         admin_mode=True,
+        reset_url=reset_url,
         back_url=back_url,
         return_board_id=None,
     )
+
+
+@main.route('/admin/pages/<int:page_id>/reset-default', methods=['POST'])
+@admin_required
+def admin_reset_page_default(page_id):
+    page = PageDefinition.query.get_or_404(page_id)
+    matching = next((bp for bp in get_default_blueprints_copy() if bp["slug"] == page.slug), None)
+    if not matching:
+        flash('This custom page does not have a built-in default blueprint.', 'warning')
+        return redirect(url_for('main.admin_edit_page', page_id=page.id))
+
+    page.label = matching["label"]
+    page.sizes = matching["sizes"]
+    page.refresh_seconds = matching["refresh_seconds"]
+    page.layout = matching["layout"]
+    page.enabled = True
+    page.set_data_source_and_meta(
+        None,
+        brightness=matching.get("brightness", 100),
+        is_default=matching.get("is_default", True),
+        screen_off=matching.get("screen_off", False),
+        owner_user_id=None,
+        admin_only=False,
+    )
+    page.version = (page.version or 0) + 1
+    db.session.commit()
+    _publish_pages_manifest()
+    notify_mode_updated(page.slug)
+    flash(f'Restored "{page.label}" to its built-in default blueprint!', 'success')
+    return redirect(url_for('main.admin_edit_page', page_id=page.id))
 
 
 @main.route('/admin/pages/<int:page_id>/delete', methods=['POST'])

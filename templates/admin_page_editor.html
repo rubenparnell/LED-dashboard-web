@@ -71,10 +71,19 @@
                 <h2 class="mb-0">{% if page %}Edit Page: {{ page.label }}{% else %}Visual Page Studio{% endif %}</h2>
                 <div class="text-muted small">Click and drag elements directly on the 96&times;48 LED grid &middot; Arrow keys nudge by 1px</div>
             </div>
-            <div class="d-flex gap-2">
+            <div class="d-flex gap-2 flex-wrap">
                 <a href="{{ back_url if back_url else url_for('main.home') }}" class="btn btn-outline-secondary">&larr; Back</a>
+                {% if reset_url %}
+                <button
+                    type="submit"
+                    formaction="{{ reset_url }}"
+                    formnovalidate
+                    class="btn btn-outline-warning text-dark"
+                    onclick="return confirm('Restore this page back to its default layout and settings?');"
+                >Restore Default</button>
+                {% endif %}
                 <button type="submit" class="btn btn-primary">
-                    {% if admin_mode %}Save &amp; Broadcast to All Boards{% else %}Save Custom Page{% endif %}
+                    {% if admin_mode %}Save &amp; Broadcast to All Boards{% elif is_override_editor %}Save for This Board{% else %}Save Custom Page{% endif %}
                 </button>
             </div>
         </div>
@@ -148,8 +157,8 @@
                 <!-- Data Source & Variables Builder -->
                 <div class="card shadow-sm">
                     <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
-                        <strong>Live Data &amp; Variables (Optional)</strong>
-                        <button type="button" class="btn btn-sm btn-outline-primary" id="addVarRowBtn">+ Add Variable</button>
+                        <strong>External JSON API (Optional)</strong>
+                        <button type="button" class="btn btn-sm btn-outline-primary" id="addVarRowBtn">+ Add API Variable</button>
                     </div>
                     <div class="card-body">
                         <div class="row g-2 mb-2">
@@ -174,15 +183,6 @@
                             </div>
                         </div>
                         <div id="fetchFeedback" class="small mb-2"></div>
-
-                        <div class="small text-muted mb-2">
-                            Built-in variables (always available):
-                            <code>&#123;&#123; time &#125;&#125;</code>,
-                            <code>&#123;&#123; date &#125;&#125;</code>,
-                            <code>&#123;&#123; countdown_title &#125;&#125;</code>,
-                            <code>&#123;&#123; countdown_main &#125;&#125;</code>,
-                            <code>&#123;&#123; countdown_sub &#125;&#125;</code>
-                        </div>
 
                         <div id="varRowsContainer" class="d-flex flex-column gap-2"></div>
                     </div>
@@ -295,7 +295,7 @@
         </div>
     </form>
 
-    {% if page and not admin_mode %}
+    {% if page and not admin_mode and not is_override_editor %}
     <div class="mt-3 text-end">
         <form method="POST" action="{{ url_for('main.user_delete_page', page_id=page.id, board_id=return_board_id) }}" onsubmit="return confirm('Delete your custom page {{ page.label }}?');">
             <button type="submit" class="btn btn-sm btn-outline-danger">Delete Custom Page</button>
@@ -313,7 +313,14 @@
     const BUILTIN_VARS = {
         time: '21:45',
         time_hms: '21:45:08',
+        hour: '21',
+        minute: '45',
+        second: '08',
         date: 'Sat 19 Dec',
+        day_name: 'Sat',
+        day: '19',
+        month: 'Dec',
+        year: '2026',
         board_id: 'board-01',
         lat: '55.02',
         lon: '-1.43',
@@ -323,6 +330,13 @@
         link_line_3: '-01',
         link_line_4: '',
         countdown_title: 'CHRISTMAS',
+        countdown_days: '5',
+        countdown_hours: '09',
+        countdown_mins: '30',
+        countdown_secs: '12',
+        countdown_date: '25 Dec',
+        countdown_time: '00:00',
+        countdown_year: '2026',
         countdown_main: '5d 09h',
         countdown_sub: '30m · 25 Dec 00:00',
     };
@@ -330,17 +344,17 @@
     const PRESETS = {
         card: [
             { type: 'rect', x: 0, y: 0, w: 96, h: 9, fill: '#1f2937' },
-            { type: 'text', x: 2, y: 2, font: '4x6', colour: '#06ea31', align: 'left', value: 'NOTICE' },
+            { type: 'text', x: 48, y: 2, font: '4x6', colour: '#06ea31', align: 'center', value: 'HELLO' },
             { type: 'line', x1: 0, y1: 10, x2: 95, y2: 10, colour: '#f67319', width: 1 },
-            { type: 'text', x: 48, y: 20, font: '5x8', colour: '#ffffff', align: 'center', value: '{{ message }}' },
-            { type: 'text', x: 48, y: 38, font: '4x6', colour: '#21e3fd', align: 'center', value: '{{ date }}' }
+            { type: 'text', x: 48, y: 18, font: '5x8', colour: '#ffffff', align: 'center', value: '{{ day_name }} {{ day }} {{ month }}' },
+            { type: 'text', x: 48, y: 38, font: '4x6', colour: '#21e3fd', align: 'center', value: '{{ time_hms }}' }
         ],
         countdown: [
             { type: 'rect', x: 0, y: 0, w: 96, h: 9, fill: '#1f2937' },
             { type: 'text', x: 48, y: 2, font: '4x6', colour: '#06ea31', align: 'center', value: '{{ countdown_title }}' },
             { type: 'line', x1: 0, y1: 10, x2: 95, y2: 10, colour: '#f67319', width: 1 },
-            { type: 'text', x: 48, y: 15, font: '10x20', colour: '#ffffff', align: 'center', value: '{{ countdown_main }}' },
-            { type: 'text', x: 48, y: 39, font: '4x6', colour: '#21e3fd', align: 'center', value: '{{ countdown_sub }}' }
+            { type: 'text', x: 48, y: 15, font: '10x20', colour: '#ffffff', align: 'center', value: '{{ countdown_days }}d {{ countdown_hours }}h' },
+            { type: 'text', x: 48, y: 39, font: '4x6', colour: '#21e3fd', align: 'center', value: '{{ countdown_mins }}m · {{ countdown_date }} {{ countdown_time }}' }
         ],
         api: [
             { type: 'text', x: 2, y: 2, font: '4x6', colour: '#06ea31', align: 'left', value: 'LIVE STATUS' },
@@ -423,10 +437,6 @@
         for (const [k, v] of Object.entries(fields)) {
             varRows.push({ name: k, path: String(v), sample: 'Sample' });
         }
-    }
-    if (varRows.length === 0) {
-        varRows.push({ name: 'message', path: 'data.message', sample: 'Hello world!' });
-        varRows.push({ name: 'value', path: 'data.value', sample: '14°' });
     }
 
     function getPreviewVariables() {
@@ -818,22 +828,24 @@
         inspectorActions.classList.remove('d-none');
         inspectorTitle.textContent = `Edit ${el.type.toUpperCase()} (#${selectedIdx + 1})`;
 
-        const availableVars = [
-            'time', 'date', 'countdown_title', 'countdown_main', 'countdown_sub',
-            ...varRows.map(r => r.name.trim()).filter(Boolean)
-        ];
-        const uniqueVars = [...new Set(availableVars)];
-
         if (el.type === 'text') {
-            const varPills = uniqueVars.map(
-                v => `<button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2 insert-var-btn" data-var="${v}">+ &#123;&#123; ${v} &#125;&#125;</button>`
-            ).join('');
+            const pill = v => `<button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2 insert-var-btn" data-var="${v}">+ ${v}</button>`;
+            const timePills = ['hour', 'minute', 'second', 'time', 'time_hms', 'day_name', 'day', 'month', 'year', 'date'].map(pill).join('');
+            const cdPills = ['countdown_title', 'countdown_days', 'countdown_hours', 'countdown_mins', 'countdown_secs', 'countdown_date', 'countdown_time', 'countdown_year'].map(pill).join('');
+            const apiVars = [...new Set(varRows.map(r => r.name.trim()).filter(Boolean))];
+            const apiSection = apiVars.length > 0
+                ? `<div class="small text-muted mt-2 mb-1">API Variables:</div><div class="d-flex flex-wrap gap-1">${apiVars.map(pill).join('')}</div>`
+                : '';
 
             inspectorBody.innerHTML = `
                 <div class="mb-3">
                     <label class="form-label small mb-1">Text / Template</label>
                     <input type="text" id="insp_value" class="form-control" value="">
-                    <div class="d-flex flex-wrap gap-1 mt-2">${varPills}</div>
+                    <div class="small text-muted mt-2 mb-1">Clock &amp; Date:</div>
+                    <div class="d-flex flex-wrap gap-1">${timePills}</div>
+                    <div class="small text-muted mt-2 mb-1">Countdown:</div>
+                    <div class="d-flex flex-wrap gap-1">${cdPills}</div>
+                    ${apiSection}
                 </div>
                 <div class="row g-2 mb-3">
                     <div class="col-6">
@@ -1140,6 +1152,13 @@
 
     function renderVarRows() {
         varRowsContainer.innerHTML = '';
+        if (varRows.length === 0) {
+            const empty = document.createElement('div');
+            empty.className = 'small text-muted';
+            empty.textContent = 'No external API variables added. Click "+ Add API Variable" if pulling JSON from a URL above.';
+            varRowsContainer.appendChild(empty);
+            return;
+        }
         varRows.forEach((row, idx) => {
             const div = document.createElement('div');
             div.className = 'row g-2 align-items-center';

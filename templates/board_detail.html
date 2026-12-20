@@ -396,12 +396,14 @@
                                         <span class="badge bg-info text-dark ms-1">My Page</span>
                                     {% elif page.admin_only %}
                                         <span class="badge bg-dark ms-1">Private</span>
+                                    {% elif page.is_overridden %}
+                                        <span class="badge bg-warning text-dark ms-1">Customized</span>
                                     {% endif %}
                                 </label>
                             </div>
                             <div class="d-flex align-items-center gap-1 flex-shrink-0">
-                                {% if page.can_edit and page.id_db %}
-                                <a href="{{ url_for('main.user_edit_page', page_id=page.id_db, board_id=device.board_id) }}" class="btn btn-sm btn-outline-primary py-0 px-2" title="Edit page layout">Edit</a>
+                                {% if page.edit_url %}
+                                <a href="{{ page.edit_url }}" class="btn btn-sm btn-outline-primary py-0 px-2" title="Edit page in Visual Studio">Edit</a>
                                 {% endif %}
                                 <div class="btn-group btn-group-sm">
                                     <button type="button" class="btn btn-outline-secondary move-up" title="Move up">&uarr;</button>
@@ -543,8 +545,8 @@
         ctxTitle.textContent = `${caps.label || activeMode} — Settings`;
         Object.values(ctxPanels).forEach(p => p.classList.add('d-none'));
 
-        if (caps.can_edit && caps.id_db) {
-            editPageStudioBtn.href = `/pages/${caps.id_db}/edit?board_id=${encodeURIComponent(BOARD_ID)}`;
+        if (caps.edit_url) {
+            editPageStudioBtn.href = caps.edit_url;
             editPageStudioBtn.classList.remove('d-none');
         } else {
             editPageStudioBtn.classList.add('d-none');
