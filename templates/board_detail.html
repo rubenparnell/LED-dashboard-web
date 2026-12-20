@@ -10,16 +10,14 @@
 />
 <style>
     .led-bezel {
-        background: #0d0d0d;
-        border: 8px solid #222;
-        border-radius: 12px;
-        padding: 12px;
-        box-shadow: inset 0 0 16px rgba(0, 0, 0, 0.95), 0 6px 18px rgba(0, 0, 0, 0.3);
-        transition: border-color 0.15s ease, box-shadow 0.15s ease;
+        background: #111;
+        border: 6px solid #222;
+        border-radius: 8px;
+        padding: 10px;
+        transition: border-color 0.15s ease;
     }
     .led-bezel.editor-focused {
-        border-color: #f67319;
-        box-shadow: inset 0 0 16px rgba(0, 0, 0, 0.95), 0 0 0 3px rgba(246, 115, 25, 0.3);
+        border-color: #0d6efd;
     }
     .led-screen {
         width: 100%;
@@ -29,7 +27,7 @@
         display: flex;
         align-items: center;
         justify-content: center;
-        border-radius: 4px;
+        border-radius: 3px;
         overflow: hidden;
     }
     .led-screen img,
@@ -60,7 +58,7 @@
         width: 22px;
         height: 22px;
         border-radius: 4px;
-        border: 1px solid rgba(0, 0, 0, 0.3);
+        border: 1px solid rgba(0, 0, 0, 0.25);
         cursor: pointer;
         padding: 0;
     }
@@ -69,31 +67,52 @@
         inset: 0;
         pointer-events: none;
         background-image:
-            linear-gradient(to right, rgba(0, 0, 0, 0.23) 1px, transparent 1px),
-            linear-gradient(to bottom, rgba(0, 0, 0, 0.23) 1px, transparent 1px);
+            linear-gradient(to right, rgba(0, 0, 0, 0.2) 1px, transparent 1px),
+            linear-gradient(to bottom, rgba(0, 0, 0, 0.2) 1px, transparent 1px);
         background-size: calc(100% / 96) calc(100% / 48);
     }
-    .physical-btn {
-        background: #f67319;
-        border: 2px solid #c9580c;
-        color: #111;
-        font-weight: 600;
-        box-shadow: 0 4px 0 #9f4408;
-        transition: transform 0.06s ease, box-shadow 0.06s ease;
+    .status-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        white-space: nowrap;
+        font-size: 0.85rem;
+        color: #495057;
+        background: #f8f9fa;
+        border: 1px solid #dee2e6;
+        border-radius: 999px;
+        padding: 3px 10px;
     }
-    .physical-btn:hover { background: #ff842f; color: #111; }
-    .physical-btn:active { transform: translateY(3px); box-shadow: 0 1px 0 #9f4408; }
     .status-dot {
-        display: inline-block;
-        width: 9px;
-        height: 9px;
+        width: 8px;
+        height: 8px;
         border-radius: 50%;
-        margin-right: 5px;
+        flex-shrink: 0;
     }
     .status-online { background-color: #198754; }
-    .status-offline { background-color: #6c757d; }
+    .status-offline { background-color: #adb5bd; }
+    .page-order-item.is-active-page {
+        background-color: #f0f6ff;
+        border-left: 3px solid #0d6efd;
+    }
+    .page-switch-label {
+        background: none;
+        border: 0;
+        padding: 0;
+        color: #212529;
+        text-align: left;
+        cursor: pointer;
+    }
+    .page-switch-label:hover {
+        color: #0d6efd;
+        text-decoration: underline;
+    }
+    .page-order-item.is-active-page .page-switch-label {
+        font-weight: 600;
+        color: #0d6efd;
+    }
     .location-map {
-        height: 270px;
+        height: 260px;
         width: 100%;
         border-radius: 6px;
         border: 1px solid #ced4da;
@@ -102,43 +121,40 @@
 {% endblock %}
 
 {% block content %}
-    <!-- Top Header & Board Name -->
-    <div class="d-flex justify-content-between align-items-center flex-wrap gap-3 mb-4">
-        <div class="d-flex align-items-center gap-2 flex-wrap">
-            <a href="{{ url_for('main.home') }}" class="btn btn-sm btn-outline-secondary">&larr; My Boards</a>
-            <h2 class="mb-0" id="boardTitleHeading">{{ device.name if device.name else 'Board ' ~ device.board_id }}</h2>
-            <code class="text-muted">{{ device.board_id }}</code>
-        </div>
+    <!-- Clean Page Header -->
+    <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3 pb-2 border-bottom">
         <div class="d-flex align-items-center gap-2">
-            <div class="input-group input-group-sm" style="max-width: 260px;">
-                <input type="text" id="boardNameInput" class="form-control" maxlength="128" placeholder="Board name..." value="{{ settings.board_name }}">
-                <button class="btn btn-outline-secondary" type="button" id="saveNameBtn">Rename</button>
-            </div>
-            <span class="small text-muted ms-2" id="liveStatusIndicator">
-                <span class="status-dot status-offline"></span>Waiting
-            </span>
-            <span class="badge bg-dark" id="activeModeBadge">{{ current_mode }}</span>
+            <a href="{{ url_for('main.home') }}" class="btn btn-sm btn-outline-secondary">&larr; Boards</a>
+            <h4 class="mb-0" id="boardTitleHeading">{{ device.name if device.name else 'Board ' ~ device.board_id }}</h4>
+            {% if device.name %}
+                <span class="text-muted small">({{ device.board_id }})</span>
+            {% endif %}
         </div>
+        <span class="status-pill" id="liveStatusIndicator">
+            <span class="status-dot status-offline"></span>Connecting
+        </span>
     </div>
 
-    <div class="row g-4">
-        <!-- LEFT COLUMN: Live Board Screen + Remote Controls + Contextual Page Settings -->
+    <div class="row g-4 align-items-start">
+        <!-- LEFT COLUMN: LED Screen + Active Page Settings -->
         <div class="col-12 col-lg-7">
-            <div class="card shadow-sm mb-4">
-                <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
-                    <strong id="screenHeaderTitle">Live Board Screen</strong>
-                    <!-- Shown only when on Messages page -->
-                    <div class="d-none align-items-center gap-2" id="msgPageNav">
-                        <span class="badge bg-secondary" id="msgEditorModeBadge">New message at bottom</span>
-                        <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2" id="prevMsgPage">&larr;</button>
-                        <span class="small text-muted" id="msgPageLabel">1/1</span>
-                        <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2" id="nextMsgPage">&rarr;</button>
+            <div class="card mb-4">
+                <div class="card-header bg-white d-flex justify-content-between align-items-center flex-wrap gap-2">
+                    <strong id="screenHeaderTitle">{{ current_mode }}</strong>
+                    <div class="d-flex align-items-center gap-2">
+                        <!-- Shown only on Messages page -->
+                        <div class="d-none align-items-center gap-1" id="msgPageNav">
+                            <span class="badge bg-secondary" id="msgEditorModeBadge">New message</span>
+                            <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2" id="prevMsgPage">&larr;</button>
+                            <span class="small text-muted px-1" id="msgPageLabel">1/1</span>
+                            <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2" id="nextMsgPage">&rarr;</button>
+                        </div>
+                        <a href="#" id="editPageStudioBtn" class="btn btn-sm btn-outline-secondary d-none">Edit Layout</a>
                     </div>
                 </div>
                 <div class="card-body">
                     <div class="led-bezel mb-3" id="ledBezel">
                         <div class="led-screen">
-                            <!-- Standard live PNG preview (all non-message pages) -->
                             <img
                                 id="livePreviewImg"
                                 alt="Live preview"
@@ -146,10 +162,9 @@
                                 src="{% if has_frame %}{{ url_for('main.api_get_board_frame', board_id=device.board_id) }}{% endif %}"
                             >
                             <div id="livePreviewEmpty" class="text-secondary small text-center px-3 {% if has_frame %}d-none{% endif %}">
-                                Waiting for live preview&hellip;
+                                Waiting for preview&hellip;
                             </div>
 
-                            <!-- Interactive 4x6 LED Canvas Editor (active when on Messages page) -->
                             <canvas id="ledMessageCanvas" width="96" height="48" class="d-none"></canvas>
                             <input type="text" id="messageInput" class="led-hidden-input" autocomplete="off" aria-label="Type message directly onto LED board">
 
@@ -157,47 +172,28 @@
                         </div>
                     </div>
 
-                    <!-- Subtle 1-line hint directly under screen (no form box, no save button) -->
                     <div id="msgInlineBar" class="d-none justify-content-between align-items-center flex-wrap gap-2 mb-3">
                         <span class="small text-muted" id="msgHoverHint">
-                            Click the screen &amp; type &middot; Auto-saves live &middot; Backspace all to delete &middot; <strong>Enter</strong> for new line
+                            Click screen to type &middot; Auto-saves &middot; Backspace all to delete
                         </span>
                         <span class="small text-muted" id="msgAutoSaveStatus"></span>
                     </div>
 
-                    <!-- Physical Button Controls -->
-                    <div class="d-flex gap-2 align-items-center mb-3">
-                        <button type="button" class="btn btn-outline-secondary board-cmd-btn" data-action="prev">&larr; Prev</button>
-                        <button type="button" class="btn physical-btn flex-grow-1 board-cmd-btn" data-action="next">
-                            Press Button (Next Page) &rarr;
+                    <div class="d-flex gap-2 align-items-center">
+                        <button type="button" class="btn btn-outline-secondary btn-sm px-3 board-cmd-btn" data-action="prev">&larr; Prev</button>
+                        <button type="button" class="btn btn-dark btn-sm flex-grow-1 board-cmd-btn" data-action="next">
+                            Next Page &rarr;
                         </button>
                     </div>
-
-                    <!-- Enabled Page Quick-Jump Pills -->
-                    <div>
-                        <div class="small text-muted mb-1">Switch board page:</div>
-                        <div class="d-flex flex-wrap gap-1" id="pagePillsContainer">
-                            {% for p in enabled_pages %}
-                            <button
-                                type="button"
-                                class="btn btn-sm {% if p.id == current_mode %}btn-primary{% else %}btn-outline-secondary{% endif %} page-jump-btn"
-                                data-mode="{{ p.id }}"
-                            >{{ p.label }}</button>
-                            {% endfor %}
-                        </div>
-                    </div>
-                    <div class="small text-muted mt-2" id="globalFeedback"></div>
+                    <div class="small text-muted mt-2 empty:d-none" id="globalFeedback"></div>
                 </div>
             </div>
 
             <!-- CONTEXTUAL SETTINGS FOR THE CURRENTLY ACTIVE PAGE -->
-            <div class="card shadow-sm">
-                <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
+            <div class="card" id="contextSettingsCard">
+                <div class="card-header bg-white d-flex justify-content-between align-items-center">
                     <strong id="contextSettingsTitle">Page Settings</strong>
-                    <div class="d-flex align-items-center gap-2">
-                        <span class="small text-success" id="contextSaveFeedback"></span>
-                        <a href="#" id="editPageStudioBtn" class="btn btn-sm btn-outline-primary d-none">Edit in Page Studio &rarr;</a>
-                    </div>
+                    <span class="small text-success" id="contextSaveFeedback"></span>
                 </div>
                 <div class="card-body">
                     <!-- 1. MESSAGES PAGE SETTINGS (Per-Message Colour) -->
@@ -330,18 +326,73 @@
             </div>
         </div>
 
-        <!-- RIGHT COLUMN: Display Hardware + Choose Enabled Pages & Order -->
+        <!-- RIGHT COLUMN: Unified Pages Switcher/Order + Board Settings -->
         <div class="col-12 col-lg-5">
-            <div class="card shadow-sm mb-4">
-                <div class="card-header d-flex justify-content-between align-items-center">
-                    <strong>Display Hardware</strong>
+            <div class="card mb-4">
+                <div class="card-header bg-white d-flex justify-content-between align-items-center">
+                    <strong>Pages</strong>
+                    <div class="d-flex align-items-center gap-2">
+                        <span class="small text-success" id="pagesSaveFeedback"></span>
+                        <a href="{{ url_for('main.user_new_page', board_id=device.board_id) }}" class="btn btn-sm btn-outline-primary">+ New Page</a>
+                    </div>
+                </div>
+                <ul class="list-group list-group-flush" id="pageOrderList">
+                    {% for page in ordered_pages %}
+                    <li class="list-group-item d-flex justify-content-between align-items-center py-2 page-order-item {% if page.id == current_mode %}is-active-page{% endif %}" data-page-id="{{ page.id }}">
+                        <div class="d-flex align-items-center gap-2 me-2 min-w-0">
+                            <input
+                                class="form-check-input mt-0 page-enable-cb flex-shrink-0"
+                                type="checkbox"
+                                value="{{ page.id }}"
+                                id="cb_page_{{ page.id }}"
+                                title="Include in button cycle"
+                                {% if page.enabled %}checked{% endif %}
+                            >
+                            <button type="button" class="page-switch-label text-truncate" data-mode="{{ page.id }}" title="Show {{ page.label }} on board">
+                                {{ page.label }}
+                            </button>
+                            {% if page.is_custom_user %}
+                                <span class="badge bg-light text-dark border">Custom</span>
+                            {% elif page.admin_only %}
+                                <span class="badge bg-dark">Private</span>
+                            {% elif page.is_overridden %}
+                                <span class="badge bg-light text-primary border">Edited</span>
+                            {% endif %}
+                        </div>
+                        <div class="d-flex align-items-center gap-1 flex-shrink-0">
+                            {% if page.edit_url %}
+                            <a href="{{ page.edit_url }}" class="btn btn-sm btn-link text-secondary text-decoration-none py-0 px-1" title="Edit layout">Edit</a>
+                            {% endif %}
+                            <div class="btn-group btn-group-sm">
+                                <button type="button" class="btn btn-outline-secondary py-0 px-1 move-up" title="Move up">&uarr;</button>
+                                <button type="button" class="btn btn-outline-secondary py-0 px-1 move-down" title="Move down">&darr;</button>
+                            </div>
+                        </div>
+                    </li>
+                    {% endfor %}
+                </ul>
+                <div class="card-footer bg-white">
+                    <button type="button" class="btn btn-primary btn-sm w-100" id="savePagesBtn">Save Order &amp; Enabled Pages</button>
+                </div>
+            </div>
+
+            <div class="card">
+                <div class="card-header bg-white d-flex justify-content-between align-items-center">
+                    <strong>Board Settings</strong>
                     <span class="small text-success" id="hardwareSaveFeedback"></span>
                 </div>
                 <div class="card-body">
                     <div class="mb-3">
+                        <label for="boardNameInput" class="form-label small text-muted mb-1">Board Name</label>
+                        <div class="input-group input-group-sm">
+                            <input type="text" id="boardNameInput" class="form-control" maxlength="128" placeholder="e.g. Kitchen" value="{{ settings.board_name }}">
+                            <button class="btn btn-outline-secondary" type="button" id="saveNameBtn">Save</button>
+                        </div>
+                    </div>
+                    <div class="mb-3">
                         <div class="d-flex justify-content-between align-items-center mb-1">
-                            <label for="boardBrightnessRange" class="form-label mb-0">Board Brightness</label>
-                            <span class="badge bg-secondary" id="brightnessValueBadge">{{ settings.brightness }}%</span>
+                            <label for="boardBrightnessRange" class="form-label small text-muted mb-0">Brightness</label>
+                            <span class="small text-muted" id="brightnessValueBadge">{{ settings.brightness }}%</span>
                         </div>
                         <input
                             type="range"
@@ -360,60 +411,10 @@
                             id="flip180Toggle"
                             {% if settings.flip_180 %}checked{% endif %}
                         >
-                        <label class="form-check-label" for="flip180Toggle">
-                            Flip display 180&deg; <span class="text-muted small">(upside-down mount)</span>
+                        <label class="form-check-label small" for="flip180Toggle">
+                            Flip display 180&deg;
                         </label>
                     </div>
-                </div>
-            </div>
-
-            <div class="card shadow-sm">
-                <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
-                    <strong>Pages on This Board</strong>
-                    <div class="d-flex align-items-center gap-2">
-                        <span class="small text-success" id="pagesSaveFeedback"></span>
-                        <a href="{{ url_for('main.user_new_page', board_id=device.board_id) }}" class="btn btn-sm btn-outline-primary">+ Create Page</a>
-                    </div>
-                </div>
-                <div class="card-body">
-                    <div class="form-text mb-2">
-                        Check the pages you want on this board and use the arrows to set their cycle order.
-                    </div>
-                    <ul class="list-group mb-3" id="pageOrderList">
-                        {% for page in ordered_pages %}
-                        <li class="list-group-item d-flex justify-content-between align-items-center page-order-item">
-                            <div class="form-check mb-0 me-2">
-                                <input
-                                    class="form-check-input page-enable-cb"
-                                    type="checkbox"
-                                    value="{{ page.id }}"
-                                    id="cb_page_{{ page.id }}"
-                                    {% if page.enabled %}checked{% endif %}
-                                >
-                                <label class="form-check-label" for="cb_page_{{ page.id }}">
-                                    {{ page.label }}
-                                    {% if page.is_custom_user %}
-                                        <span class="badge bg-info text-dark ms-1">My Page</span>
-                                    {% elif page.admin_only %}
-                                        <span class="badge bg-dark ms-1">Private</span>
-                                    {% elif page.is_overridden %}
-                                        <span class="badge bg-warning text-dark ms-1">Customized</span>
-                                    {% endif %}
-                                </label>
-                            </div>
-                            <div class="d-flex align-items-center gap-1 flex-shrink-0">
-                                {% if page.edit_url %}
-                                <a href="{{ page.edit_url }}" class="btn btn-sm btn-outline-primary py-0 px-2" title="Edit page in Visual Studio">Edit</a>
-                                {% endif %}
-                                <div class="btn-group btn-group-sm">
-                                    <button type="button" class="btn btn-outline-secondary move-up" title="Move up">&uarr;</button>
-                                    <button type="button" class="btn btn-outline-secondary move-down" title="Move down">&darr;</button>
-                                </div>
-                            </div>
-                        </li>
-                        {% endfor %}
-                    </ul>
-                    <button type="button" class="btn btn-primary w-100" id="savePagesBtn">Save Pages &amp; Order</button>
                 </div>
             </div>
         </div>
@@ -445,10 +446,9 @@
     const screenHeaderTitle = document.getElementById('screenHeaderTitle');
     const msgPageNav = document.getElementById('msgPageNav');
     const msgInlineBar = document.getElementById('msgInlineBar');
-    const activeModeBadge = document.getElementById('activeModeBadge');
     const liveStatusEl = document.getElementById('liveStatusIndicator');
-    const pagePillsContainer = document.getElementById('pagePillsContainer');
     const globalFeedback = document.getElementById('globalFeedback');
+    const ctxCard = document.getElementById('contextSettingsCard');
     const ctxTitle = document.getElementById('contextSettingsTitle');
     const ctxSaveFeedback = document.getElementById('contextSaveFeedback');
 
@@ -532,17 +532,16 @@
     // --- SWITCH CONTEXTUAL UI WHEN ACTIVE MODE CHANGES ---
     function syncContextualUI(mode) {
         activeMode = mode || activeMode;
-        activeModeBadge.textContent = activeMode;
 
-        // Highlight active quick-jump pill
-        pagePillsContainer.querySelectorAll('.page-jump-btn').forEach(btn => {
-            const isAct = btn.dataset.mode === activeMode;
-            btn.classList.toggle('btn-primary', isAct);
-            btn.classList.toggle('btn-outline-secondary', !isAct);
+        // Highlight active row in the unified Pages list
+        document.querySelectorAll('#pageOrderList .page-order-item').forEach(row => {
+            row.classList.toggle('is-active-page', row.dataset.pageId === activeMode);
         });
 
         const caps = PAGE_CAPABILITIES[activeMode] || { label: activeMode };
-        ctxTitle.textContent = `${caps.label || activeMode} — Settings`;
+        const pageLabel = caps.label || activeMode;
+        screenHeaderTitle.textContent = pageLabel;
+        ctxTitle.textContent = `${pageLabel} Settings`;
         Object.values(ctxPanels).forEach(p => p.classList.add('d-none'));
 
         if (caps.edit_url) {
@@ -558,10 +557,8 @@
         msgPageNav.classList.toggle('d-flex', isMsgMode);
         msgInlineBar.classList.toggle('d-none', !isMsgMode);
         msgInlineBar.classList.toggle('d-flex', isMsgMode);
-        screenHeaderTitle.textContent = isMsgMode
-            ? 'Interactive Messages Screen (Click & type directly on the screen)'
-            : `Live Board Screen — ${caps.label || activeMode}`;
 
+        let hasSettingsPanel = true;
         if (isMsgMode) {
             liveImg.classList.add('d-none');
             liveEmpty.classList.add('d-none');
@@ -585,12 +582,10 @@
             } else if (caps.has_countdown) {
                 ctxPanels.countdown.classList.remove('d-none');
             } else {
-                ctxPanels.info.classList.remove('d-none');
-                ctxPanels.info.textContent = caps.screen_off
-                    ? 'The board display is currently turned off. Press Next Page or pick a page above to wake it.'
-                    : `No extra settings needed for "${caps.label || activeMode}" — this page updates automatically.`;
+                hasSettingsPanel = false;
             }
         }
+        ctxCard.classList.toggle('d-none', !hasSettingsPanel);
     }
 
     // --- REMOTE COMMANDS & SSE LIVE STREAM ---
@@ -622,14 +617,11 @@
         btn.addEventListener('click', () => sendCommand({ action: btn.dataset.action }, btn));
     });
 
-    function bindJumpPills() {
-        pagePillsContainer.querySelectorAll('.page-jump-btn').forEach(btn => {
-            btn.addEventListener('click', () => {
-                sendCommand({ action: 'set_mode', mode: btn.dataset.mode }, btn);
-            });
+    document.querySelectorAll('.page-switch-label').forEach(btn => {
+        btn.addEventListener('click', () => {
+            sendCommand({ action: 'set_mode', mode: btn.dataset.mode }, btn);
         });
-    }
-    bindJumpPills();
+    });
 
     const sse = new EventSource(`/api/board/${encodeURIComponent(BOARD_ID)}/stream`);
     sse.onmessage = event => {
@@ -783,14 +775,7 @@
             flashFeedback(pagesSaveFeedback, 'Select at least 1 page.', true);
             return;
         }
-        const res = await savePartialSettings({ pages: checked }, pagesSaveFeedback, 'Pages updated!');
-        if (res && res.enabled_pages) {
-            pagePillsContainer.innerHTML = res.enabled_pages.map(p => {
-                const cls = p.id === activeMode ? 'btn-primary' : 'btn-outline-secondary';
-                return `<button type="button" class="btn btn-sm ${cls} page-jump-btn" data-mode="${p.id}">${p.label}</button>`;
-            }).join('');
-            bindJumpPills();
-        }
+        await savePartialSettings({ pages: checked }, pagesSaveFeedback, 'Saved!');
     });
 
     // --- INTERACTIVE 4x6 AUTO-SAVING MESSAGES CANVAS EDITOR ---
