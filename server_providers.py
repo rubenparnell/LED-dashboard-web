@@ -6,12 +6,15 @@ Jam Jar Cinema schedule, or custom JSON API URL share a single cached upstream
 request instead of each Raspberry Pi making its own request.
 """
 
+import ipaddress
 import json
 import os
+import socket
 import threading
 import time
 from datetime import datetime
 from io import BytesIO
+from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 import requests
 from bs4 import BeautifulSoup
@@ -262,24 +265,56 @@ class CentralFilmsService:
                 return dict(self._cache_data or {})
 
 
+def validate_public_http_url(url: str) -> str | None:
+    """Return None if url points to a safe public HTTP/HTTPS host, else an error message."""
+    if not url:
+        return "Enter a Data Source URL first."
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return "URL must start with http:// or https://"
+    try:
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        infos = socket.getaddrinfo(parsed.hostname, port)
+        for info in infos:
+            ip = ipaddress.ip_address(info[4][0])
+            if not ip.is_global:
+                return "Data Source URL must point to a public internet host."
+    except socket.gaierror:
+        return f"Could not resolve hostname {parsed.hostname!r}."
+    return None
+
+
 class CentralJsonSourceService:
     def __init__(self, timeout: int = 5):
         self._timeout = timeout
         self._lock = threading.Lock()
-        self._cache: dict[str, tuple[float, object]] = {}
+        self._cache: dict[tuple[str, tuple], tuple[float, object]] = {}
 
-    def fetch(self, url: str, ttl: int = 300):
+    def fetch(self, url: str, ttl: int = 300, headers: dict | None = None):
+        err = validate_public_http_url(url)
+        if err:
+            print(f"[CustomSource] Blocked non-public URL ({url}): {err}")
+            return None
+
+        clean_headers = {}
+        if isinstance(headers, dict):
+            for hk, hv in headers.items():
+                k_s, v_s = str(hk).strip(), str(hv).strip()
+                if k_s and v_s and "\n" not in k_s and "\r" not in k_s and "\n" not in v_s and "\r" not in v_s:
+                    clean_headers[k_s] = v_s
+
+        cache_key = (url, tuple(sorted(clean_headers.items())))
         now = time.time()
         with self._lock:
-            cached = self._cache.get(url)
+            cached = self._cache.get(cache_key)
             if cached and (now - cached[0]) < max(10, ttl):
                 return cached[1]
         try:
-            res = requests.get(url, timeout=self._timeout)
+            res = requests.get(url, headers=clean_headers or None, timeout=self._timeout, allow_redirects=False)
             res.raise_for_status()
             payload = res.json()
             with self._lock:
-                self._cache[url] = (now, payload)
+                self._cache[cache_key] = (now, payload)
             return payload
         except Exception as exc:
             print(f"[CustomSource] Fetch failed ({url}): {exc}")

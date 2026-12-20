@@ -70,6 +70,15 @@ class PageDefinition(db.Model):
         return bool(self.meta.get("screen_off", False))
 
     @property
+    def owner_user_id(self) -> int | None:
+        val = self.meta.get("owner_user_id")
+        return int(val) if val is not None else None
+
+    @property
+    def admin_only(self) -> bool:
+        return bool(self.meta.get("admin_only", False))
+
+    @property
     def clean_data_source(self) -> dict | None:
         if not isinstance(self.data_source, dict):
             return None
@@ -82,17 +91,34 @@ class PageDefinition(db.Model):
         brightness: int = 100,
         is_default: bool = False,
         screen_off: bool = False,
+        owner_user_id: int | None = None,
+        admin_only: bool = False,
     ) -> None:
         base = dict(data_source) if isinstance(data_source, dict) else {}
         base["_meta"] = {
             "brightness": max(0, min(100, int(brightness))),
             "is_default": bool(is_default),
             "screen_off": bool(screen_off),
+            "owner_user_id": int(owner_user_id) if owner_user_id is not None else None,
+            "admin_only": bool(admin_only),
         }
         self.data_source = base
 
+    def is_visible_to(self, user_id: int | None, is_admin: bool = False) -> bool:
+        if self.owner_user_id is not None:
+            return is_admin or (user_id is not None and self.owner_user_id == user_id)
+        if self.admin_only:
+            return is_admin
+        return True
+
+    def can_edit(self, user_id: int | None, is_admin: bool = False) -> bool:
+        if is_admin:
+            return True
+        return self.owner_user_id is not None and user_id is not None and self.owner_user_id == user_id
+
     def to_manifest_dict(self):
         return {
+            "id_db": self.id,
             "slug": self.slug,
             "id": self.slug,
             "label": self.label,
@@ -101,6 +127,8 @@ class PageDefinition(db.Model):
             "brightness": self.brightness,
             "default": self.is_default,
             "screen_off": self.screen_off,
+            "owner_user_id": self.owner_user_id,
+            "admin_only": self.admin_only,
             "version": self.version or 1,
             "data_source": self.clean_data_source,
             "layout": self.layout or [],

@@ -30,6 +30,7 @@
                     <tr>
                         <th>Label</th>
                         <th>Slug</th>
+                        <th>Scope</th>
                         <th>Sizes</th>
                         <th>Refresh</th>
                         <th>Brightness</th>
@@ -45,6 +46,15 @@
                         <tr>
                             <td><strong>{{ page.label }}</strong></td>
                             <td><code>{{ page.slug }}</code></td>
+                            <td>
+                                {% if page.owner_user_id %}
+                                    <span class="badge bg-info text-dark">User #{{ page.owner_user_id }}</span>
+                                {% elif page.admin_only %}
+                                    <span class="badge bg-dark">Admin Only</span>
+                                {% else %}
+                                    <span class="badge bg-light text-dark border">Global</span>
+                                {% endif %}
+                            </td>
                             <td>{{ (page.sizes or ['large']) | join(', ') }}</td>
                             <td>{% if page.screen_off %}—{% else %}{{ page.refresh_seconds }}s{% endif %}</td>
                             <td>{% if page.screen_off %}Off{% else %}{{ page.brightness }}%{% endif %}</td>
@@ -75,7 +85,7 @@
                         {% endfor %}
                     {% else %}
                         <tr>
-                            <td colspan="9" class="text-center text-muted py-4">
+                            <td colspan="10" class="text-center text-muted py-4">
                                 No pages found. Click <strong>Restore Missing Defaults</strong> or <strong>+ New Page</strong>.
                             </td>
                         </tr>

@@ -192,9 +192,12 @@
 
             <!-- CONTEXTUAL SETTINGS FOR THE CURRENTLY ACTIVE PAGE -->
             <div class="card shadow-sm">
-                <div class="card-header d-flex justify-content-between align-items-center">
+                <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
                     <strong id="contextSettingsTitle">Page Settings</strong>
-                    <span class="small text-success" id="contextSaveFeedback"></span>
+                    <div class="d-flex align-items-center gap-2">
+                        <span class="small text-success" id="contextSaveFeedback"></span>
+                        <a href="#" id="editPageStudioBtn" class="btn btn-sm btn-outline-primary d-none">Edit in Page Studio &rarr;</a>
+                    </div>
                 </div>
                 <div class="card-body">
                     <!-- 1. MESSAGES PAGE SETTINGS (Per-Message Colour) -->
@@ -292,7 +295,34 @@
                         <button type="button" class="btn btn-primary" id="saveWeatherBtn">Save Weather Settings</button>
                     </div>
 
-                    <!-- 4. GENERIC / NO EXTRA SETTINGS NEEDED -->
+                    <!-- 4. COUNTDOWN PAGE SETTINGS -->
+                    <div id="ctxCountdown" class="d-none">
+                        <div class="row g-3 mb-3">
+                            <div class="col-md-6">
+                                <label for="countdownTitleInput" class="form-label">Event Name</label>
+                                <input
+                                    type="text"
+                                    class="form-control"
+                                    id="countdownTitleInput"
+                                    maxlength="24"
+                                    placeholder="e.g. Holiday, Exam, Birthday"
+                                    value="{{ settings.countdown_title }}"
+                                >
+                            </div>
+                            <div class="col-md-6">
+                                <label for="countdownTargetInput" class="form-label">Target Date &amp; Time</label>
+                                <input
+                                    type="datetime-local"
+                                    class="form-control"
+                                    id="countdownTargetInput"
+                                    value="{{ settings.countdown_target }}"
+                                >
+                            </div>
+                        </div>
+                        <button type="button" class="btn btn-primary" id="saveCountdownBtn">Save Countdown</button>
+                    </div>
+
+                    <!-- 5. GENERIC / NO EXTRA SETTINGS NEEDED -->
                     <div id="ctxInfo" class="d-none text-muted small py-2">
                         This page has no per-board settings to configure — it updates automatically.
                     </div>
@@ -338,9 +368,12 @@
             </div>
 
             <div class="card shadow-sm">
-                <div class="card-header d-flex justify-content-between align-items-center">
+                <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
                     <strong>Pages on This Board</strong>
-                    <span class="small text-success" id="pagesSaveFeedback"></span>
+                    <div class="d-flex align-items-center gap-2">
+                        <span class="small text-success" id="pagesSaveFeedback"></span>
+                        <a href="{{ url_for('main.user_new_page', board_id=device.board_id) }}" class="btn btn-sm btn-outline-primary">+ Create Page</a>
+                    </div>
                 </div>
                 <div class="card-body">
                     <div class="form-text mb-2">
@@ -349,7 +382,7 @@
                     <ul class="list-group mb-3" id="pageOrderList">
                         {% for page in ordered_pages %}
                         <li class="list-group-item d-flex justify-content-between align-items-center page-order-item">
-                            <div class="form-check mb-0">
+                            <div class="form-check mb-0 me-2">
                                 <input
                                     class="form-check-input page-enable-cb"
                                     type="checkbox"
@@ -359,12 +392,21 @@
                                 >
                                 <label class="form-check-label" for="cb_page_{{ page.id }}">
                                     {{ page.label }}
-                                    <code class="text-muted small ms-1">{{ page.id }}</code>
+                                    {% if page.is_custom_user %}
+                                        <span class="badge bg-info text-dark ms-1">My Page</span>
+                                    {% elif page.admin_only %}
+                                        <span class="badge bg-dark ms-1">Private</span>
+                                    {% endif %}
                                 </label>
                             </div>
-                            <div class="btn-group btn-group-sm">
-                                <button type="button" class="btn btn-outline-secondary move-up" title="Move up">&uarr;</button>
-                                <button type="button" class="btn btn-outline-secondary move-down" title="Move down">&darr;</button>
+                            <div class="d-flex align-items-center gap-1 flex-shrink-0">
+                                {% if page.can_edit and page.id_db %}
+                                <a href="{{ url_for('main.user_edit_page', page_id=page.id_db, board_id=device.board_id) }}" class="btn btn-sm btn-outline-primary py-0 px-2" title="Edit page layout">Edit</a>
+                                {% endif %}
+                                <div class="btn-group btn-group-sm">
+                                    <button type="button" class="btn btn-outline-secondary move-up" title="Move up">&uarr;</button>
+                                    <button type="button" class="btn btn-outline-secondary move-down" title="Move down">&darr;</button>
+                                </div>
                             </div>
                         </li>
                         {% endfor %}
@@ -412,9 +454,11 @@
         messages: document.getElementById('ctxMessages'),
         metro: document.getElementById('ctxMetro'),
         weather: document.getElementById('ctxWeather'),
+        countdown: document.getElementById('ctxCountdown'),
         info: document.getElementById('ctxInfo'),
     };
     const weatherHoursWrap = document.getElementById('weatherHoursWrap');
+    const editPageStudioBtn = document.getElementById('editPageStudioBtn');
 
     function flashFeedback(el, msg, isError = false) {
         if (!el) return;
@@ -499,6 +543,13 @@
         ctxTitle.textContent = `${caps.label || activeMode} — Settings`;
         Object.values(ctxPanels).forEach(p => p.classList.add('d-none'));
 
+        if (caps.can_edit && caps.id_db) {
+            editPageStudioBtn.href = `/pages/${caps.id_db}/edit?board_id=${encodeURIComponent(BOARD_ID)}`;
+            editPageStudioBtn.classList.remove('d-none');
+        } else {
+            editPageStudioBtn.classList.add('d-none');
+        }
+
         const isMsgMode = Boolean(caps.has_messages);
         msgCanvas.classList.toggle('d-none', !isMsgMode);
         msgPageNav.classList.toggle('d-none', !isMsgMode);
@@ -529,6 +580,8 @@
                 ctxPanels.weather.classList.remove('d-none');
                 weatherHoursWrap.classList.toggle('d-none', !caps.has_weather_hours);
                 ensureWeatherMap();
+            } else if (caps.has_countdown) {
+                ctxPanels.countdown.classList.remove('d-none');
             } else {
                 ctxPanels.info.classList.remove('d-none');
                 ctxPanels.info.textContent = caps.screen_off
@@ -679,6 +732,20 @@
             { lat: selectedLat, lon: selectedLon, forecast_hours: hours },
             ctxSaveFeedback,
             'Weather settings saved & pushed!'
+        );
+    });
+
+    document.getElementById('saveCountdownBtn').addEventListener('click', () => {
+        const title = document.getElementById('countdownTitleInput').value.trim() || 'Countdown';
+        const target = document.getElementById('countdownTargetInput').value;
+        if (!target) {
+            flashFeedback(ctxSaveFeedback, 'Pick a target date and time.', true);
+            return;
+        }
+        savePartialSettings(
+            { countdown_title: title, countdown_target: target },
+            ctxSaveFeedback,
+            'Countdown saved & pushed!'
         );
     });
 

@@ -18,6 +18,7 @@ from models import User, Device, UserDeviceLink, Message, PageDefinition
 from models import db
 from incoming_mqtt_handler import start_website_mqtt_listener, shared_state, publish_message
 from server_broadcaster import notify_mode_updated, push_scene_async
+from server_providers import validate_public_http_url
 from default_pages import get_default_blueprints_copy
 from pages import (
     build_manifest,
@@ -153,20 +154,24 @@ def _mqtt_publish(topic: str, payload: str, retain: bool = False) -> None:
     )
 
 
+_seeded_this_process = False
+
+
 def _ensure_default_pages_seeded(seed_missing: bool = False) -> int:
     """
     Seed standard board pages into PageDefinition so all pages are managed via the VPS.
-    By default runs once when none of the standard pages exist yet; with seed_missing=True
-    restores any deleted standard page without overwriting customized ones.
+    Runs once per server boot to add any newly introduced default blueprints (such as
+    `countdown`) without overwriting existing customized or disabled pages.
     """
+    global _seeded_this_process
+    if not seed_missing and _seeded_this_process:
+        return 0
+
     defaults = get_default_blueprints_copy()
-    default_slugs = {bp["slug"] for bp in defaults}
     existing_slugs = {
         row[0] for row in db.session.query(PageDefinition.slug).all()
     }
-
-    if not seed_missing and (existing_slugs & default_slugs):
-        return 0
+    _seeded_this_process = True
 
     added = 0
     for bp in defaults:
@@ -201,6 +206,20 @@ def _get_custom_pages_manifest_dicts(enabled_only: bool = True) -> list[dict]:
     if enabled_only:
         query = query.filter_by(enabled=True)
     return [p.to_manifest_dict() for p in query.order_by(PageDefinition.id.asc()).all()]
+
+
+def _get_visible_pages_for_user(user) -> list[dict]:
+    _ensure_default_pages_seeded(seed_missing=False)
+    uid = user.id if (user and user.is_authenticated) else None
+    admin_flag = is_admin_user(user)
+    pages = PageDefinition.query.filter_by(enabled=True).order_by(PageDefinition.id.asc()).all()
+    result = []
+    for p in pages:
+        if p.is_visible_to(uid, is_admin=admin_flag):
+            d = p.to_manifest_dict()
+            d["can_edit"] = p.can_edit(uid, is_admin=admin_flag)
+            result.append(d)
+    return result
 
 
 def _publish_pages_manifest() -> tuple[bool, dict]:
@@ -250,7 +269,7 @@ def inject_admin_flag():
 @main.route('/')
 def home():
     if current_user.is_authenticated:
-        catalog = _get_custom_pages_manifest_dicts(enabled_only=True)
+        catalog = _get_visible_pages_for_user(current_user)
         allowed_by_size = {
             "large": {p["id"] for p in catalog if "large" in (p.get("sizes") or ["large"])},
             "small": {p["id"] for p in catalog if "small" in (p.get("sizes") or ["large"])},
@@ -285,9 +304,16 @@ def board_detail(board_id):
     if not link and not is_admin_user(current_user):
         abort(403)
 
-    catalog = _get_custom_pages_manifest_dicts(enabled_only=True)
+    catalog = _get_visible_pages_for_user(current_user)
     raw_settings = load_settings(board_id) or {}
     ordered_pages = build_ordered_page_list(raw_settings.get("pages"), device.size, catalog)
+    by_slug_meta = {p["slug"]: p for p in catalog}
+    for op in ordered_pages:
+        src = by_slug_meta.get(op["id"], {})
+        op["id_db"] = src.get("id_db")
+        op["can_edit"] = bool(src.get("can_edit", False))
+        op["is_custom_user"] = src.get("owner_user_id") is not None
+        op["admin_only"] = bool(src.get("admin_only", False))
     enabled_pages = [p for p in ordered_pages if p["enabled"]]
 
     # Normalize forecast hours to 4 integer slots
@@ -317,17 +343,25 @@ def board_detail(board_id):
     page_capabilities = {}
     for p in catalog:
         slug = p["slug"]
+        layout_els = p.get("layout") or []
         widgets = {
             el.get("widget")
-            for el in (p.get("layout") or [])
+            for el in layout_els
             if isinstance(el, dict) and el.get("type") == "widget"
         }
+        uses_countdown = slug == "countdown" or any(
+            isinstance(el, dict) and el.get("type") == "text" and "countdown_" in str(el.get("value", ""))
+            for el in layout_els
+        )
         page_capabilities[slug] = {
             "label": p.get("label", slug),
+            "id_db": p.get("id_db"),
+            "can_edit": bool(p.get("can_edit", False)),
             "has_metro": ("metro_platform" in widgets) or slug == "metro",
             "has_weather_map": bool({"weather_columns", "weather_graph"} & widgets) or slug in ("weather", "weather_graph"),
             "has_weather_hours": ("weather_columns" in widgets) or slug == "weather",
             "has_messages": ("messages_board" in widgets) or slug == "messages",
+            "has_countdown": uses_countdown,
             "screen_off": bool(p.get("screen_off", False)) or slug == "off",
         }
 
@@ -338,6 +372,10 @@ def board_detail(board_id):
         brightness_val = max(0, min(100, int(raw_settings.get("brightness", 100))))
     except (TypeError, ValueError):
         brightness_val = 100
+
+    from datetime import datetime as _dt
+    cur_year = _dt.now().year
+    default_cd_target = f"{cur_year}-12-25T00:00"
 
     view_settings = {
         "board_name": device.name or "",
@@ -351,6 +389,8 @@ def board_detail(board_id):
         "forecast_hours": forecast_hours_list,
         "brightness": brightness_val,
         "flip_180": bool(raw_settings.get("flip_180", False)),
+        "countdown_title": raw_settings.get("countdown_title") or "Christmas",
+        "countdown_target": raw_settings.get("countdown_target") or default_cd_target,
     }
 
     return render_template(
@@ -421,7 +461,15 @@ def api_update_board_settings(board_id):
     if "flip_180" in data and data["flip_180"] is not None:
         current_settings["flip_180"] = bool(data["flip_180"])
 
-    catalog = _get_custom_pages_manifest_dicts(enabled_only=True)
+    if "countdown_title" in data:
+        current_settings["countdown_title"] = str(data.get("countdown_title") or "Countdown").strip()[:24] or "Countdown"
+
+    if "countdown_target" in data:
+        cd_target = str(data.get("countdown_target") or "").strip()
+        if cd_target:
+            current_settings["countdown_target"] = cd_target[:32]
+
+    catalog = _get_visible_pages_for_user(current_user)
     if "pages" in data:
         raw_pages = data.get("pages") or []
         if not isinstance(raw_pages, list) or len(raw_pages) == 0:
@@ -858,13 +906,27 @@ def admin_restore_default_pages():
     return redirect(url_for('main.admin_pages'))
 
 
-def _parse_page_form(existing: PageDefinition | None = None):
-    slug = (request.form.get('slug') or '').strip().lower()
+def _parse_page_form(existing: PageDefinition | None = None, for_user_id: int | None = None, admin_mode: bool = False):
+    raw_slug = (request.form.get('slug') or '').strip().lower()
     label = (request.form.get('label') or '').strip()
     sizes = [s for s in request.form.getlist('sizes') if s in ('large', 'small')] or ['large']
-    enabled = request.form.get('enabled') == 'on'
-    is_default = request.form.get('is_default') == 'on'
-    screen_off = request.form.get('screen_off') == 'on'
+    enabled = True if not admin_mode else (request.form.get('enabled') == 'on')
+    is_default = (request.form.get('is_default') == 'on') if admin_mode else False
+    screen_off = (request.form.get('screen_off') == 'on') if admin_mode else False
+    admin_only = (request.form.get('admin_only') == 'on') if admin_mode else False
+
+    if not label or len(label) > 64:
+        return None, 'Display name is required and must be 64 characters or fewer.'
+
+    if not raw_slug:
+        raw_slug = re.sub(r'[^a-z0-9]+', '_', label.lower()).strip('_') or 'page'
+
+    if for_user_id is not None and not admin_mode:
+        prefix = f"u{for_user_id}_"
+        slug = raw_slug if raw_slug.startswith(prefix) else f"{prefix}{raw_slug}"
+        slug = slug[:64]
+    else:
+        slug = raw_slug
 
     try:
         refresh_seconds = max(1, min(86400, int(request.form.get('refresh_seconds', 60))))
@@ -877,13 +939,11 @@ def _parse_page_form(existing: PageDefinition | None = None):
         brightness = 100
 
     if not slug or not re.fullmatch(r'[a-z0-9_-]{2,64}', slug):
-        return None, 'Slug must be 2–64 characters using lowercase letters, numbers, hyphens, or underscores.'
-    if not label or len(label) > 64:
-        return None, 'Label is required and must be 64 characters or fewer.'
+        return None, 'Page ID must be 2–64 characters using lowercase letters, numbers, hyphens, or underscores.'
 
     conflict = PageDefinition.query.filter_by(slug=slug).first()
     if conflict and (existing is None or conflict.id != existing.id):
-        return None, f'A page with slug "{slug}" already exists.'
+        return None, f'A page with ID "{slug}" already exists — choose a slightly different name.'
 
     try:
         layout = json.loads(request.form.get('layout_json') or '[]')
@@ -899,6 +959,10 @@ def _parse_page_form(existing: PageDefinition | None = None):
             data_source = json.loads(raw_ds)
             if not isinstance(data_source, dict):
                 return None, 'Data Source JSON must be an object (or left blank).'
+            if data_source.get("url"):
+                url_err = validate_public_http_url(str(data_source["url"]).strip())
+                if url_err:
+                    return None, url_err
         except Exception as exc:
             return None, f'Invalid Data Source JSON: {exc}'
 
@@ -910,24 +974,61 @@ def _parse_page_form(existing: PageDefinition | None = None):
         "brightness": brightness,
         "is_default": is_default,
         "screen_off": screen_off,
+        "admin_only": admin_only,
         "layout": layout,
         "data_source": data_source,
         "enabled": enabled,
     }, None
 
 
-@main.route('/admin/pages/new', methods=['GET', 'POST'])
-@admin_required
-def admin_new_page():
-    default_layout = [
+def _default_starter_layout():
+    return [
         {"type": "rect", "x": 0, "y": 0, "w": 96, "h": 9, "fill": "#1f2937"},
-        {"type": "text", "x": 2, "y": 2, "font": "4x6", "colour": "#06ea31", "value": "CUSTOM PAGE"},
-        {"type": "line", "x1": 0, "y1": 10, "x2": 95, "y2": 10, "colour": "#f67319"},
-        {"type": "text", "x": 2, "y": 18, "font": "5x8", "colour": "#ffffff", "value": "{{ message }}"},
-        {"type": "text", "x": 2, "y": 38, "font": "4x6", "colour": "#21e3fd", "value": "{{ time }}"},
+        {"type": "text", "x": 48, "y": 2, "font": "4x6", "colour": "#06ea31", "align": "center", "value": "MY PAGE"},
+        {"type": "line", "x1": 0, "y1": 10, "x2": 95, "y2": 10, "colour": "#f67319", "width": 1},
+        {"type": "text", "x": 48, "y": 18, "font": "5x8", "colour": "#ffffff", "align": "center", "value": "{{ message }}"},
+        {"type": "text", "x": 48, "y": 38, "font": "4x6", "colour": "#21e3fd", "align": "center", "value": "{{ time }}"},
     ]
+
+
+def _enable_page_on_board_if_owned(board_id: str | None, slug: str, user) -> bool:
+    if not board_id:
+        return False
+    device = Device.query.filter_by(board_id=board_id).first()
+    if not device:
+        return False
+    link = UserDeviceLink.query.filter_by(user_id=user.id, device_id=device.id).first()
+    if not link and not is_admin_user(user):
+        return False
+    cur = dict(load_settings(board_id) or {})
+    if device.settings:
+        for mk in ("message_order", "message_colours"):
+            if mk in device.settings:
+                cur[mk] = device.settings[mk]
+    pages_list = list(cur.get("pages") or get_default_page_ids(device.size, _get_visible_pages_for_user(user)))
+    if slug not in pages_list:
+        pages_list.append(slug)
+    cur["pages"] = pages_list
+    device.settings = cur
+    db.session.commit()
+    mqtt_settings = {k: v for k, v in cur.items() if k not in ("message_order", "message_colours")}
+    try:
+        _mqtt_publish(f"boards/{board_id}/settings", json.dumps(mqtt_settings))
+    except Exception:
+        pass
+    return True
+
+
+@main.route('/pages/new', methods=['GET', 'POST'])
+@login_required
+def user_new_page():
+    board_id = (request.args.get('board_id') or request.form.get('return_board_id') or '').strip() or None
+    admin_flag = is_admin_user(current_user)
+    back_url = url_for('main.board_detail', board_id=board_id) if board_id else url_for('main.home')
+    default_layout = _default_starter_layout()
+
     if request.method == 'POST':
-        parsed, error = _parse_page_form()
+        parsed, error = _parse_page_form(for_user_id=current_user.id, admin_mode=False)
         if error:
             flash(error, 'danger')
             return render_template(
@@ -935,6 +1036,153 @@ def admin_new_page():
                 page=None,
                 form_data=request.form,
                 default_layout_json=request.form.get('layout_json', json.dumps(default_layout, indent=2)),
+                admin_mode=False,
+                back_url=back_url,
+                return_board_id=board_id,
+            )
+
+        page = PageDefinition(
+            slug=parsed["slug"],
+            label=parsed["label"],
+            sizes=parsed["sizes"],
+            refresh_seconds=parsed["refresh_seconds"],
+            layout=parsed["layout"],
+            enabled=True,
+            version=1,
+        )
+        page.set_data_source_and_meta(
+            parsed["data_source"],
+            brightness=parsed["brightness"],
+            is_default=False,
+            screen_off=False,
+            owner_user_id=current_user.id,
+            admin_only=False,
+        )
+        db.session.add(page)
+        db.session.commit()
+
+        _publish_pages_manifest()
+        if _enable_page_on_board_if_owned(board_id, page.slug, current_user):
+            shared_state.set_mode(board_id, page.slug)
+            push_scene_async(board_id, page.slug)
+
+        flash(f'Custom page "{page.label}" created!', 'success')
+        return redirect(back_url)
+
+    return render_template(
+        'admin_page_editor.html',
+        page=None,
+        form_data={},
+        default_layout_json=json.dumps(default_layout, indent=2),
+        admin_mode=False,
+        back_url=back_url,
+        return_board_id=board_id,
+    )
+
+
+@main.route('/pages/<int:page_id>/edit', methods=['GET', 'POST'])
+@login_required
+def user_edit_page(page_id):
+    page = PageDefinition.query.get_or_404(page_id)
+    admin_flag = is_admin_user(current_user)
+    if not page.can_edit(current_user.id, is_admin=admin_flag):
+        abort(403)
+
+    board_id = (request.args.get('board_id') or request.form.get('return_board_id') or '').strip() or None
+    back_url = url_for('main.board_detail', board_id=board_id) if board_id else (
+        url_for('main.admin_pages') if admin_flag else url_for('main.home')
+    )
+    use_admin_controls = admin_flag and (page.owner_user_id is None)
+
+    if request.method == 'POST':
+        parsed, error = _parse_page_form(
+            existing=page,
+            for_user_id=page.owner_user_id,
+            admin_mode=use_admin_controls,
+        )
+        if error:
+            flash(error, 'danger')
+            return render_template(
+                'admin_page_editor.html',
+                page=page,
+                form_data=request.form,
+                default_layout_json=request.form.get('layout_json', json.dumps(page.layout, indent=2)),
+                admin_mode=use_admin_controls,
+                back_url=back_url,
+                return_board_id=board_id,
+            )
+
+        page.slug = parsed["slug"]
+        page.label = parsed["label"]
+        page.sizes = parsed["sizes"]
+        page.refresh_seconds = parsed["refresh_seconds"]
+        page.layout = parsed["layout"]
+        page.enabled = parsed["enabled"]
+        page.set_data_source_and_meta(
+            parsed["data_source"],
+            brightness=parsed["brightness"],
+            is_default=parsed["is_default"] if use_admin_controls else page.is_default,
+            screen_off=parsed["screen_off"] if use_admin_controls else page.screen_off,
+            owner_user_id=page.owner_user_id,
+            admin_only=parsed["admin_only"] if use_admin_controls else page.admin_only,
+        )
+        page.version = (page.version or 0) + 1
+        db.session.commit()
+
+        _publish_pages_manifest()
+        notify_mode_updated(page.slug)
+        if board_id:
+            push_scene_async(board_id)
+        flash(f'Page "{page.label}" updated!', 'success')
+        return redirect(back_url)
+
+    return render_template(
+        'admin_page_editor.html',
+        page=page,
+        form_data={},
+        default_layout_json=json.dumps(page.layout or [], indent=2),
+        admin_mode=use_admin_controls,
+        back_url=back_url,
+        return_board_id=board_id,
+    )
+
+
+@main.route('/pages/<int:page_id>/delete', methods=['POST'])
+@login_required
+def user_delete_page(page_id):
+    page = PageDefinition.query.get_or_404(page_id)
+    admin_flag = is_admin_user(current_user)
+    if not page.can_edit(current_user.id, is_admin=admin_flag):
+        abort(403)
+
+    board_id = (request.args.get('board_id') or request.form.get('return_board_id') or '').strip() or None
+    label = page.label
+    db.session.delete(page)
+    db.session.commit()
+    _publish_pages_manifest()
+    flash(f'Page "{label}" deleted.', 'success')
+    if board_id:
+        return redirect(url_for('main.board_detail', board_id=board_id))
+    return redirect(url_for('main.admin_pages') if admin_flag else url_for('main.home'))
+
+
+@main.route('/admin/pages/new', methods=['GET', 'POST'])
+@admin_required
+def admin_new_page():
+    default_layout = _default_starter_layout()
+    back_url = url_for('main.admin_pages')
+    if request.method == 'POST':
+        parsed, error = _parse_page_form(admin_mode=True)
+        if error:
+            flash(error, 'danger')
+            return render_template(
+                'admin_page_editor.html',
+                page=None,
+                form_data=request.form,
+                default_layout_json=request.form.get('layout_json', json.dumps(default_layout, indent=2)),
+                admin_mode=True,
+                back_url=back_url,
+                return_board_id=None,
             )
 
         page = PageDefinition(
@@ -951,6 +1199,8 @@ def admin_new_page():
             brightness=parsed["brightness"],
             is_default=parsed["is_default"],
             screen_off=parsed["screen_off"],
+            owner_user_id=None,
+            admin_only=parsed["admin_only"],
         )
         db.session.add(page)
         db.session.commit()
@@ -961,13 +1211,16 @@ def admin_new_page():
             flash(f'Page "{page.label}" created and broadcast to all boards!', 'success')
         else:
             flash(f'Page "{page.label}" saved, but MQTT broadcast failed (use Re-publish once online).', 'warning')
-        return redirect(url_for('main.admin_pages'))
+        return redirect(back_url)
 
     return render_template(
         'admin_page_editor.html',
         page=None,
         form_data={},
         default_layout_json=json.dumps(default_layout, indent=2),
+        admin_mode=True,
+        back_url=back_url,
+        return_board_id=None,
     )
 
 
@@ -975,8 +1228,9 @@ def admin_new_page():
 @admin_required
 def admin_edit_page(page_id):
     page = PageDefinition.query.get_or_404(page_id)
+    back_url = url_for('main.admin_pages')
     if request.method == 'POST':
-        parsed, error = _parse_page_form(existing=page)
+        parsed, error = _parse_page_form(existing=page, admin_mode=True)
         if error:
             flash(error, 'danger')
             return render_template(
@@ -984,6 +1238,9 @@ def admin_edit_page(page_id):
                 page=page,
                 form_data=request.form,
                 default_layout_json=request.form.get('layout_json', json.dumps(page.layout, indent=2)),
+                admin_mode=True,
+                back_url=back_url,
+                return_board_id=None,
             )
 
         page.slug = parsed["slug"]
@@ -997,6 +1254,8 @@ def admin_edit_page(page_id):
             brightness=parsed["brightness"],
             is_default=parsed["is_default"],
             screen_off=parsed["screen_off"],
+            owner_user_id=page.owner_user_id,
+            admin_only=parsed["admin_only"],
         )
         page.version = (page.version or 0) + 1
         db.session.commit()
@@ -1007,13 +1266,16 @@ def admin_edit_page(page_id):
             flash(f'Page "{page.label}" updated (v{page.version}) and broadcast to all boards!', 'success')
         else:
             flash(f'Page "{page.label}" saved (v{page.version}), but MQTT broadcast failed.', 'warning')
-        return redirect(url_for('main.admin_pages'))
+        return redirect(back_url)
 
     return render_template(
         'admin_page_editor.html',
         page=page,
         form_data={},
         default_layout_json=json.dumps(page.layout or [], indent=2),
+        admin_mode=True,
+        back_url=back_url,
+        return_board_id=None,
     )
 
 
@@ -1045,32 +1307,28 @@ def _extract_json_path(obj, path: str):
     return cur
 
 
+@main.route('/pages/test-fetch', methods=['POST'])
 @main.route('/admin/pages/test-fetch', methods=['POST'])
-@admin_required
-def admin_test_fetch_data_source():
+@login_required
+def test_fetch_data_source():
     data = request.get_json(silent=True) or {}
     url = (data.get("url") or "").strip()
     fields = data.get("fields") or {}
+    raw_headers = data.get("headers") or {}
 
-    if not url:
-        return jsonify({"error": "Enter a Data Source URL first."}), 400
+    err = validate_public_http_url(url)
+    if err:
+        return jsonify({"error": err}), 400
 
-    parsed = urlparse(url)
-    if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        return jsonify({"error": "URL must start with http:// or https://"}), 400
-
-    # Block private/loopback/internal addresses to prevent SSRF
-    try:
-        infos = socket.getaddrinfo(parsed.hostname, parsed.port or (443 if parsed.scheme == "https" else 80))
-        for info in infos:
-            ip = ipaddress.ip_address(info[4][0])
-            if not ip.is_global:
-                return jsonify({"error": "Data Source URL must point to a public internet host."}), 400
-    except socket.gaierror:
-        return jsonify({"error": f"Could not resolve hostname {parsed.hostname!r}."}), 400
+    clean_headers = {}
+    if isinstance(raw_headers, dict):
+        for hk, hv in raw_headers.items():
+            k_s, v_s = str(hk).strip(), str(hv).strip()
+            if k_s and v_s and "\n" not in k_s and "\r" not in k_s and "\n" not in v_s and "\r" not in v_s:
+                clean_headers[k_s] = v_s
 
     try:
-        res = requests.get(url, timeout=5, allow_redirects=False)
+        res = requests.get(url, headers=clean_headers or None, timeout=5, allow_redirects=False)
         res.raise_for_status()
         payload = res.json()
     except Exception as exc:
@@ -1221,7 +1479,7 @@ def api_board_command(board_id):
         payload["mode"] = mode
         target_mode = mode
     else:
-        catalog = _get_custom_pages_manifest_dicts(enabled_only=True)
+        catalog = _get_visible_pages_for_user(current_user)
         raw_settings = device.settings or {}
         enabled = sanitize_pages(raw_settings.get("pages"), device.size, catalog)
         cur = shared_state.get_mode(board_id)

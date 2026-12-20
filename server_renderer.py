@@ -479,6 +479,49 @@ def _render_primitive_list(
     return img
 
 
+def _default_countdown_target(now: datetime) -> str:
+    target_year = now.year if (now.month, now.day) <= (12, 25) else now.year + 1
+    return f"{target_year}-12-25T00:00"
+
+
+def _compute_countdown_vars(settings: dict, now: datetime) -> dict:
+    title = str(settings.get("countdown_title") or "Christmas").strip()[:24] or "Countdown"
+    raw_target = str(settings.get("countdown_target") or "").strip() or _default_countdown_target(now)
+
+    try:
+        dt = datetime.fromisoformat(raw_target)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=now.tzinfo)
+        else:
+            dt = dt.astimezone(now.tzinfo)
+    except Exception:
+        dt = datetime(now.year + 1, 1, 1, 0, 0, tzinfo=now.tzinfo)
+
+    total_sec = int((dt - now).total_seconds())
+    if total_sec <= 0:
+        main_str = "DONE!"
+        sub_str = dt.strftime("%d %b %H:%M")
+    else:
+        days, rem = divmod(total_sec, 86400)
+        hours, rem = divmod(rem, 3600)
+        mins, _ = divmod(rem, 60)
+        if days >= 100:
+            main_str = f"{days} DAYS"
+            sub_str = dt.strftime("%d %b %Y")
+        elif days >= 1:
+            main_str = f"{days}d {hours:02d}h"
+            sub_str = f"{mins}m · {dt.strftime('%d %b %H:%M')}"
+        else:
+            main_str = f"{hours:02d}h {mins:02d}m"
+            sub_str = f"Until {dt.strftime('%H:%M')}"
+
+    return {
+        "countdown_title": title.upper(),
+        "countdown_main": main_str,
+        "countdown_sub": sub_str,
+    }
+
+
 def compile_board_scene(
     page_dict: dict,
     board_id: str,
@@ -519,12 +562,17 @@ def compile_board_scene(
         "link_line_2": chunks[1] if len(chunks) > 1 else "",
         "link_line_3": chunks[2] if len(chunks) > 2 else "",
         "link_line_4": chunks[3] if len(chunks) > 3 else "",
+        **_compute_countdown_vars(settings, now),
     }
 
     ds = page_dict.get("data_source")
     if isinstance(ds, dict) and ds.get("url"):
         resolved_url = _substitute(ds["url"], variables)
-        payload = json_source_service.fetch(resolved_url, ttl=int(ds.get("ttl", 300)))
+        payload = json_source_service.fetch(
+            resolved_url,
+            ttl=int(ds.get("ttl", 300)),
+            headers=ds.get("headers") if isinstance(ds.get("headers"), dict) else None,
+        )
         if payload is not None and isinstance(ds.get("fields"), dict):
             for k, path in ds["fields"].items():
                 variables[str(k)] = _extract_path(payload, str(path))

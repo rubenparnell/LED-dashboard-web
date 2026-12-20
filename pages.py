@@ -19,9 +19,12 @@ def _normalize_catalog(catalog_pages: list[dict] | None = None) -> list[dict]:
         normalized.append({
             "id": pid,
             "slug": pid,
+            "id_db": p.get("id_db"),
             "label": p.get("label", pid),
             "sizes": p.get("sizes") or ["large"],
             "default": bool(p.get("default", p.get("is_default", False))),
+            "owner_user_id": p.get("owner_user_id"),
+            "admin_only": bool(p.get("admin_only", False)),
         })
     return normalized
 
@@ -75,7 +78,11 @@ def build_ordered_page_list(
 
 def build_manifest(catalog_pages: list[dict]) -> dict:
     total_version = sum(int(p.get("version", 1)) for p in catalog_pages)
+    public_pages = [
+        {k: v for k, v in p.items() if k not in ("data_source", "id_db", "owner_user_id", "admin_only")}
+        for p in catalog_pages
+    ]
     return {
         "version": total_version,
-        "pages": catalog_pages,
+        "pages": public_pages,
     }
